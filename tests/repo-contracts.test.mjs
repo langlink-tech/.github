@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
+import vm from "node:vm";
 
 const root = path.resolve(import.meta.dirname, "..");
 
@@ -240,4 +241,74 @@ test("docs, templates, and workflows never publish @main action examples or brok
       assert.ok(existsSync(resolved), `${rel} references missing repo path: ${target}`);
     }
   }
+});
+
+test("issue-form-labels.yml script maps Task Type and Area at runtime and ignores blank values", async () => {
+  const wf = parseYaml(path.join(root, ".github/workflows/issue-form-labels.yml"));
+  const scriptSource = wf.jobs["apply-form-labels"].steps[0].with.script;
+
+  async function runMapper(body) {
+    const added = [];
+    const logs = [];
+    const context = {
+      repo: { owner: "langlink-tech", repo: ".github" },
+      issue: { number: 42 },
+      payload: { issue: { body } },
+    };
+    const github = {
+      rest: {
+        issues: {
+          async addLabels(params) {
+            added.push(params);
+          },
+        },
+      },
+    };
+    const core = {
+      info(msg) {
+        logs.push(msg);
+      },
+    };
+    const fn = vm.runInNewContext(`(async (context, github, core) => {\n${scriptSource}\n})`, { RegExp });
+    await fn(context, github, core);
+    return { added, logs };
+  }
+
+  const engForm = parseYaml(path.join(root, ".github/ISSUE_TEMPLATE/03-engineering-task.yml"));
+  const taskKinds = engForm.body.find((f) => f.id === "task-kind").attributes.options;
+  const areas = engForm.body.find((f) => f.id === "area").attributes.options;
+
+  for (const kind of taskKinds) {
+    const res = await runMapper(`### Task Type\n\n${kind}\n\n### Area\n\ndevops\n`);
+    assert.equal(res.added.length, 1);
+    assert.deepEqual([...res.added[0].labels], [`kind/${kind}`, "area/devops"]);
+  }
+  for (const area of areas) {
+    const res = await runMapper(`### Area\n\n${area}\n`);
+    assert.equal(res.added.length, 1);
+    assert.deepEqual([...res.added[0].labels], [`area/${area}`]);
+  }
+  const emptyRes = await runMapper("### Area\n\n<!-- comment -->\n_No response_\n");
+  assert.equal(emptyRes.added.length, 0);
+});
+
+test("doc footprint stays within governance ratchet and retired docs remain absent", () => {
+  for (const retired of [
+    "docs/architecture.md",
+    "docs/data-flow.md",
+    "docs/workflow-config.md",
+    "docs/workspace-optimization.md",
+  ]) {
+    assert.ok(!existsSync(path.join(root, retired)), `retired doc must remain deleted: ${retired}`);
+  }
+
+  const agentsSize = statSync(path.join(root, "AGENTS.md")).size;
+  const readmeSize = statSync(path.join(root, "README.md")).size;
+  const docFiles = walkFiles(path.join(root, "docs"), (f) => f.endsWith(".md"));
+  const docsBytes = docFiles.reduce((sum, f) => sum + statSync(f).size, 0);
+
+  assert.ok(agentsSize <= 700, `AGENTS.md (${agentsSize} B) exceeds 700 B budget`);
+  assert.ok(readmeSize <= 2500, `README.md (${readmeSize} B) exceeds 2500 B budget`);
+  assert.ok(docFiles.length <= 8, `expected <= 8 files in docs/, found ${docFiles.length}`);
+  assert.ok(docsBytes <= 16500, `docs/ (${docsBytes} B) exceeds 16500 B budget`);
 });
