@@ -13,10 +13,15 @@ const root = fileURLToPath(new URL("..", import.meta.url));
 const wf = readFileSync(path.join(root, ".github/workflows/reusable-secret-scan.yml"), "utf8");
 
 function step(name) {
-  const re = new RegExp(`\\n      - name: ${name.replace(/[()]/g, "\\$&")}\\n((?:        .*\\n|\\s*\\n)+)`);
-  const m = wf.match(re);
-  assert.ok(m, `step ${name} not found`);
-  return m[1];
+  const lines = wf.split("\n");
+  const start = lines.indexOf(`      - name: ${name}`);
+  assert.notEqual(start, -1, `step ${name} not found`);
+
+  let end = start + 1;
+  while (end < lines.length && (lines[end].startsWith("        ") || !lines[end].trim())) {
+    end++;
+  }
+  return lines.slice(start + 1, end).join("\n") + "\n";
 }
 function runBlock(body) {
   const m = body.match(/        run: \|\n((?:          .*\n|\s*\n)+)/);
