@@ -100,7 +100,7 @@ test("notification webhook is host-allowlisted before curl (Wave-23)", () => {
 
 test("python allowlist accepts Slack/Feishu and rejects evil hosts", () => {
   const notify = workflow.slice(workflow.indexOf("Send notification"));
-  const m = notify.match(/python3 - "\$SLACK_WEBHOOK" <<'PY'\n([\s\S]*?)\nPY\n\)"/);
+  const m = notify.replace(/^ {10}/gm, "").match(/python3 - "\$SLACK_WEBHOOK" <<'PY'\n([\s\S]*?)\nPY\n\)"/);
   assert.ok(m, "python heredoc allowlist snippet missing");
   const py = m[1];
   const run = (url) => {
