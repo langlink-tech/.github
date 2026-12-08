@@ -128,3 +128,11 @@ test("python allowlist accepts Slack/Feishu and rejects evil hosts", () => {
   assert.throws(() => run("https://open.feishu.net/open-apis/bot/v2/hook/x"), /not allowlisted/);
   assert.throws(() => run("http://hooks.slack.com/x"), /https without credentials/);
 });
+
+test("supports OIDC zero-secret mode with environment: production and workflow_run callers", () => {
+  assert.match(workflow, /environment:\s*\$\{\{\s*inputs\.environment\s*\}\}/);
+  assert.match(workflow, /default:\s*production/);
+  assert.match(workflow, /push\|workflow_dispatch\|workflow_run/);
+  assert.match(workflow, /Infisical\/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d/);
+  assert.match(workflow, /unset TAILSCALE_OAUTH_CLIENT_ID TAILSCALE_OAUTH_SECRET/);
+});

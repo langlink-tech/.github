@@ -42,6 +42,16 @@ on:
         required: false
         type: string
         default: APP_IMAGE
+      image_name_suffix:
+        description: Optional lowercase suffix appended to ghcr.io/<repo> (e.g. -api); still locked to this repository namespace.
+        required: false
+        type: string
+        default: ""
+      target_branch:
+        description: Allowed origin branch for deploy_sha ancestry verification (main or dev).
+        required: false
+        type: string
+        default: main
       infisical_identity_id:
         description: Non-secret Infisical OIDC Machine Identity UUID for this repository or org.
         required: true
@@ -92,6 +102,8 @@ jobs:
       healthcheck_url: ${{ steps.validate.outputs.healthcheck_url }}
       compose_files: ${{ steps.validate.outputs.compose_files }}
       image_env_var: ${{ steps.validate.outputs.image_env_var }}
+      image_name_suffix: ${{ steps.validate.outputs.image_name_suffix }}
+      target_branch: ${{ steps.validate.outputs.target_branch }}
       infisical_identity_id: ${{ steps.validate.outputs.infisical_identity_id }}
       infisical_project_slug: ${{ steps.validate.outputs.infisical_project_slug }}
       infisical_domain: ${{ steps.validate.outputs.infisical_domain }}
@@ -110,6 +122,8 @@ jobs:
           INPUT_HEALTHCHECK_URL: ${{ inputs.healthcheck_url }}
           INPUT_COMPOSE_FILES: ${{ inputs.compose_files }}
           INPUT_IMAGE_ENV_VAR: ${{ inputs.image_env_var }}
+          INPUT_IMAGE_NAME_SUFFIX: ${{ inputs.image_name_suffix }}
+          INPUT_TARGET_BRANCH: ${{ inputs.target_branch }}
           INPUT_INFISICAL_IDENTITY_ID: ${{ inputs.infisical_identity_id }}
           INPUT_INFISICAL_PROJECT_SLUG: ${{ inputs.infisical_project_slug }}
           INPUT_INFISICAL_DOMAIN: ${{ inputs.infisical_domain }}
@@ -188,9 +202,17 @@ jobs:
             exit 1
           fi
 
-          # 8. Validate image_env_var
+          # 8. Validate image_env_var, image_name_suffix, and target_branch
           if ! [[ "${INPUT_IMAGE_ENV_VAR}" =~ ^[A-Z][A-Z0-9_]*$ ]]; then
             echo "::error::image_env_var must match ^[A-Z][A-Z0-9_]*$"
+            exit 1
+          fi
+          if ! [[ "${INPUT_IMAGE_NAME_SUFFIX}" =~ ^[a-z0-9-]*$ ]]; then
+            echo "::error::image_name_suffix must match ^[a-z0-9-]*$"
+            exit 1
+          fi
+          if ! [[ "${INPUT_TARGET_BRANCH}" =~ ^(main|dev)$ ]]; then
+            echo "::error::target_branch must be 'main' or 'dev'"
             exit 1
           fi
 
@@ -221,6 +243,8 @@ jobs:
             echo "healthcheck_url=${INPUT_HEALTHCHECK_URL}"
             echo "compose_files=${NORMALIZED_COMPOSE}"
             echo "image_env_var=${INPUT_IMAGE_ENV_VAR}"
+            echo "image_name_suffix=${INPUT_IMAGE_NAME_SUFFIX}"
+            echo "target_branch=${INPUT_TARGET_BRANCH}"
             echo "infisical_identity_id=${INPUT_INFISICAL_IDENTITY_ID}"
             echo "infisical_project_slug=${INPUT_INFISICAL_PROJECT_SLUG}"
             echo "infisical_domain=${INPUT_INFISICAL_DOMAIN}"
@@ -231,6 +255,7 @@ jobs:
         id: resolve_image
         env:
           DEPLOY_SHA: ${{ steps.validate.outputs.deploy_sha }}
+          IMAGE_NAME_SUFFIX: ${{ steps.validate.outputs.image_name_suffix }}
           GHCR_USERNAME: ${{ github.actor }}
           GHCR_TOKEN: ${{ github.token }}
         run: |
@@ -239,7 +264,7 @@ jobs:
           trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
 
           REPO_LOWER="$(printf '%s' "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
-          IMAGE_REPO="ghcr.io/${REPO_LOWER}"
+          IMAGE_REPO="ghcr.io/${REPO_LOWER}${IMAGE_NAME_SUFFIX}"
 
           printf '%s' "${GHCR_TOKEN}" | docker login ghcr.io -u "${GHCR_USERNAME}" --password-stdin
           unset GHCR_TOKEN
@@ -314,6 +339,8 @@ jobs:
           ENV_FILE: ${{ needs.prepare.outputs.env_file }}
           COMPOSE_FILES: ${{ needs.prepare.outputs.compose_files }}
           IMAGE_ENV_VAR: ${{ needs.prepare.outputs.image_env_var }}
+          IMAGE_NAME_SUFFIX: ${{ needs.prepare.outputs.image_name_suffix }}
+          TARGET_BRANCH: ${{ needs.prepare.outputs.target_branch }}
           DEPLOY_SCRIPT: ${{ needs.prepare.outputs.deploy_script }}
           HEALTHCHECK_URL: ${{ needs.prepare.outputs.healthcheck_url }}
           GHCR_USERNAME: ${{ github.actor }}
@@ -325,8 +352,8 @@ jobs:
 
           # Defense-in-depth: re-verify GHCR image prefix & immutable digest
           REPO_LOWER="$(printf '%s' "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
-          if ! [[ "${APP_IMAGE}" =~ ^ghcr\.io/${REPO_LOWER}@sha256:[0-9a-f]{64}$ ]]; then
-            echo "::error::Refusing deployment: APP_IMAGE is not an immutable digest for ghcr.io/${REPO_LOWER}"
+          if ! [[ "${APP_IMAGE}" =~ ^ghcr\.io/${REPO_LOWER}${IMAGE_NAME_SUFFIX}@sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Refusing deployment: APP_IMAGE is not an immutable digest for ghcr.io/${REPO_LOWER}${IMAGE_NAME_SUFFIX}"
             exit 1
           fi
 
@@ -393,6 +420,7 @@ jobs:
           {
             printf 'DEPLOY_DIR=%q\n' "${DEPLOY_DIR}"
             printf 'DEPLOY_SHA=%q\n' "${DEPLOY_SHA}"
+            printf 'TARGET_BRANCH=%q\n' "${TARGET_BRANCH}"
             printf 'APP_IMAGE=%q\n' "${APP_IMAGE}"
             printf 'IMAGE_ENV_VAR=%q\n' "${IMAGE_ENV_VAR}"
             printf 'ENV_SYNC_MODE=%q\n' "${ENV_SYNC_MODE}"
@@ -434,9 +462,9 @@ jobs:
             exit 1
           fi
 
-          git fetch --tags origin main
+          git fetch --tags origin "${TARGET_BRANCH}"
           git fetch origin "${DEPLOY_SHA}"
-          git merge-base --is-ancestor "${DEPLOY_SHA}" origin/main
+          git merge-base --is-ancestor "${DEPLOY_SHA}" "origin/${TARGET_BRANCH}"
 
           # Log in to GHCR via stdin and pull immutable image before checkout/deploy
           printf '%s' "${GHCR_TOKEN}" | docker login ghcr.io -u "${GHCR_USERNAME}" --password-stdin
