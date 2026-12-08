@@ -162,9 +162,9 @@ jobs:
 
       - name: Build image on server via Tailscale SSH
         env:
-          SSH_HOST: ${{ secrets.SERVER_HOST || env.SERVER_HOST }}
-          SSH_USER: ${{ secrets.SERVER_USER || env.SERVER_USER }}
-          SSH_HOST_KEY: ${{ secrets.SERVER_HOST_KEY || env.SERVER_HOST_KEY }}
+          SECRET_SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SECRET_SERVER_USER: ${{ secrets.SERVER_USER }}
+          SECRET_SERVER_HOST_KEY: ${{ secrets.SERVER_HOST_KEY }}
           BUILD_SHA: ${{ steps.meta.outputs.build_sha }}
           PROJECT_NAME: ${{ inputs.project_name }}
           COMPOSE_FILE: ${{ inputs.compose_file }}
@@ -173,6 +173,9 @@ jobs:
         run: |
           set -euo pipefail
           unset TAILSCALE_OAUTH_CLIENT_ID TAILSCALE_OAUTH_SECRET
+          SSH_HOST="${SECRET_SERVER_HOST:-${SERVER_HOST:-}}"
+          SSH_USER="${SECRET_SERVER_USER:-${SERVER_USER:-}}"
+          SSH_HOST_KEY="${SECRET_SERVER_HOST_KEY:-${SERVER_HOST_KEY:-}}"
           if [ -z "${SSH_HOST}" ] || [ -z "${SSH_USER}" ]; then
             echo "SERVER_HOST and SERVER_USER are required (via Infisical OIDC host_slug or secrets)"
             exit 1

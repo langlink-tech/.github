@@ -136,3 +136,28 @@ test("supports OIDC zero-secret mode with environment: production and workflow_r
   assert.match(workflow, /Infisical\/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d/);
   assert.match(workflow, /unset TAILSCALE_OAUTH_CLIENT_ID TAILSCALE_OAUTH_SECRET/);
 });
+
+test("never references env.* expressions inside steps[*].env mappings", () => {
+  const parsed = JSON.parse(
+    execFileSync(
+      "python3",
+      [
+        "-c",
+        "import json, sys, yaml; print(json.dumps(yaml.safe_load(open(sys.argv[1], encoding='utf-8'))))",
+        path.join(root, ".github/workflows/reusable-remote-image-build.yml"),
+      ],
+      { encoding: "utf8" },
+    ),
+  );
+  for (const job of Object.values(parsed.jobs || {})) {
+    for (const step of job.steps || []) {
+      for (const [k, v] of Object.entries(step.env || {})) {
+        assert.doesNotMatch(
+          String(v),
+          /\$\{\{[^}]*\benv\./,
+          `step '${step.name}' env.${k} must not reference env.* context (GitHub Actions rejects it)`,
+        );
+      }
+    }
+  }
+});
