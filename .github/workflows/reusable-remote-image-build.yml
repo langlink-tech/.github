@@ -17,6 +17,16 @@ on:
         required: false
         type: boolean
         default: false
+      build_sha:
+        description: Optional 40-character lowercase commit SHA to build; defaults to workflow_run.head_sha or github.sha.
+        required: false
+        type: string
+        default: ""
+      environment:
+        description: GitHub Actions deployment environment name (defaults to production for Infisical OIDC boundClaims).
+        required: false
+        type: string
+        default: production
       host_slug:
         description: Optional Infisical host slug under /ci-cd/hosts/<host_slug>; when set, enables zero-secret Infisical OIDC mode.
         required: false
@@ -63,17 +73,24 @@ concurrency:
 jobs:
   build-image:
     runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
     steps:
       - name: Resolve immutable build SHA
         id: meta
         env:
+          INPUT_BUILD_SHA: ${{ inputs.build_sha }}
+          WORKFLOW_RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           INPUT_HOST_SLUG: ${{ inputs.host_slug }}
           INPUT_INFISICAL_IDENTITY_ID: ${{ inputs.infisical_identity_id }}
           INPUT_INFISICAL_PROJECT_SLUG: ${{ inputs.infisical_project_slug }}
           INPUT_INFISICAL_DOMAIN: ${{ inputs.infisical_domain }}
         run: |
           set -euo pipefail
-          BUILD_SHA="${GITHUB_SHA}"
+          BUILD_SHA="${INPUT_BUILD_SHA}"
+          if [ -z "${BUILD_SHA}" ]; then
+            BUILD_SHA="${WORKFLOW_RUN_HEAD_SHA:-${GITHUB_SHA}}"
+          fi
+          BUILD_SHA="$(printf '%s' "${BUILD_SHA}" | tr '[:upper:]' '[:lower:]' | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
           [[ "${BUILD_SHA}" =~ ^[0-9a-f]{40}$ ]] || {
             echo "Build SHA is not a full lowercase commit SHA"
             exit 1
@@ -83,9 +100,9 @@ jobs:
             exit 1
           }
           case "${GITHUB_EVENT_NAME}" in
-            push|workflow_dispatch) ;;
+            push|workflow_dispatch|workflow_run) ;;
             *)
-              echo "Remote image builds are allowed only on push or workflow_dispatch"
+              echo "Remote image builds are allowed only on push, workflow_dispatch, or workflow_run"
               exit 1
               ;;
           esac

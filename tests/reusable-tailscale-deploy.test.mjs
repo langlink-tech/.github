@@ -113,9 +113,9 @@ test("SSH step unsets TAILSCALE_OAUTH_*, masks token, passes creds via stdin, an
   assert.match(run, /docker logout ghcr\.io >\/dev\/null 2>&1 \|\| true/);
   assert.match(run, /trap cleanup EXIT/);
 
-  // Guardrail 1: locked deploy directory & GHCR prefix
+  // Guardrail 1: locked deploy directory & GHCR prefix (with optional validated suffix)
   assert.match(run, /DEPLOY_DIR="\/opt\/tech-dept\/projects\/\$\{REPO_NAME\}"/);
-  assert.match(run, /ghcr\\\.io\/\$\{REPO_LOWER\}@sha256:\[0-9a-f\]\{64\}/);
+  assert.match(run, /ghcr\\\.io\/\$\{REPO_LOWER\}\$\{IMAGE_NAME_SUFFIX\}@sha256:\[0-9a-f\]\{64\}/);
 
   // Guardrail 4: universal-auth login via env var (never --client-secret on argv)
   assert.match(run, /INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET="\$\{INFISICAL_CLIENT_SECRET\}"/);
@@ -145,6 +145,8 @@ test("prepare validation script accepts valid inputs and rejects injection/trave
     INPUT_HEALTHCHECK_URL: "http://127.0.0.1:18990/api/health",
     INPUT_COMPOSE_FILES: "docker-compose.yml,docker-compose.prod.yml",
     INPUT_IMAGE_ENV_VAR: "APP_IMAGE",
+    INPUT_IMAGE_NAME_SUFFIX: "-api",
+    INPUT_TARGET_BRANCH: "main",
     INPUT_INFISICAL_IDENTITY_ID: "11111111-2222-3333-4444-555555555555",
     INPUT_INFISICAL_PROJECT_SLUG: "cicd-deploy-tech-prod",
     INPUT_INFISICAL_DOMAIN: "https://secrets.langlink.tech",
@@ -166,7 +168,11 @@ test("prepare validation script accepts valid inputs and rejects injection/trave
 
   const okOut = runValidate();
   assert.match(okOut, /host_slug=sg-prod-01/);
+  assert.match(okOut, /image_name_suffix=-api/);
+  assert.match(okOut, /target_branch=main/);
   assert.match(okOut, new RegExp(`deploy_sha=${"b".repeat(40)}`));
+  const devOut = runValidate({ INPUT_TARGET_BRANCH: "dev", INPUT_IMAGE_NAME_SUFFIX: "" });
+  assert.match(devOut, /target_branch=dev/);
 
   const badCases = [
     [{ INPUT_HOST_SLUG: "../other" }, /host_slug/],
@@ -183,6 +189,9 @@ test("prepare validation script accepts valid inputs and rejects injection/trave
     [{ INPUT_COMPOSE_FILES: "../docker-compose.yml" }, /compose_files/],
     [{ INPUT_COMPOSE_FILES: "docker-compose.yml;rm -rf /" }, /compose_files/],
     [{ INPUT_IMAGE_ENV_VAR: "bad_var" }, /image_env_var/],
+    [{ INPUT_IMAGE_NAME_SUFFIX: "/other-repo" }, /image_name_suffix/],
+    [{ INPUT_IMAGE_NAME_SUFFIX: "UPPER" }, /image_name_suffix/],
+    [{ INPUT_TARGET_BRANCH: "feature/foo" }, /target_branch/],
     [{ INPUT_INFISICAL_IDENTITY_ID: "not-a-uuid" }, /infisical_identity_id/],
     [{ INPUT_TAILSCALE_TAGS: "invalid-tag" }, /tailscale_tags/],
     [{ REPO_NAME: "../escape" }, /Invalid repository name/],
