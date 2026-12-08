@@ -68,6 +68,17 @@ test("reusable workflows pin external actions by 40-hex SHA and avoid relative .
     assert.ok(wf.permissions && typeof wf.permissions === "object", `${rel} must declare top-level permissions`);
     if (rel === ".github/workflows/reusable-node-quality.yml") {
       assert.deepEqual(wf.permissions, { contents: "read", packages: "read" });
+    } else if (rel === ".github/workflows/reusable-tailscale-deploy.yml") {
+      assert.deepEqual(wf.permissions, {
+        contents: "read",
+        "id-token": "write",
+        packages: "read",
+      });
+    } else if (rel === ".github/workflows/reusable-remote-image-build.yml") {
+      assert.deepEqual(wf.permissions, {
+        contents: "read",
+        "id-token": "write",
+      });
     } else if (rel.includes("reusable-")) {
       assert.deepEqual(wf.permissions, { contents: "read" });
     }
