@@ -140,6 +140,7 @@ test("prepare validation script accepts valid inputs and rejects injection/trave
     INPUT_HOST_SLUG: "sg-prod-01",
     INPUT_DEPLOY_SHA: "b".repeat(40),
     INPUT_ENV_SYNC_MODE: "infisical-export",
+    INPUT_ENV_FILE: ".env.production",
     INPUT_DEPLOY_SCRIPT: "scripts/deploy.sh",
     INPUT_HEALTHCHECK_URL: "http://127.0.0.1:18990/api/health",
     INPUT_COMPOSE_FILES: "docker-compose.yml,docker-compose.prod.yml",
@@ -172,6 +173,8 @@ test("prepare validation script accepts valid inputs and rejects injection/trave
     [{ INPUT_HOST_SLUG: "SG_PROD" }, /host_slug/],
     [{ INPUT_DEPLOY_SHA: "not-a-sha" }, /deploy_sha/],
     [{ INPUT_ENV_SYNC_MODE: "overwrite" }, /env_sync_mode/],
+    [{ INPUT_ENV_FILE: "../.env" }, /env_file/],
+    [{ INPUT_ENV_FILE: "sub/.env" }, /env_file/],
     [{ INPUT_DEPLOY_SCRIPT: "../evil.sh" }, /deploy_script/],
     [{ INPUT_DEPLOY_SCRIPT: "/etc/passwd" }, /deploy_script/],
     [{ INPUT_DEPLOY_SCRIPT: "scripts/deploy.sh; id" }, /deploy_script/],
@@ -237,10 +240,9 @@ test("atomic .env export writes 0600 via .env.tmp and preserves previous .env on
   const envSnippet = between(
     sshStep.run,
     "# Atomic .env sync or existing-file verification",
-    "fi\n\nexport \"${IMAGE_ENV_VAR}=${APP_IMAGE}\"",
+    'export ENV_FILE="${ENV_FILE}"',
   );
-  // Trim the trailing export line so we execute only the .env sync block
-  const syncBlock = envSnippet.replace(/\nexport "\$\{IMAGE_ENV_VAR\}=\$\{APP_IMAGE\}"$/, "");
+  const syncBlock = envSnippet;
 
   const workdir = mkdtempSync(path.join(tmpdir(), "rtd-env-"));
   const binDir = path.join(workdir, "bin");
@@ -269,6 +271,7 @@ ${syncBlock}
         PATH: `${binDir}:${process.env.PATH}`,
         DEPLOY_DIR: workdir,
         ENV_SYNC_MODE: "infisical-export",
+        ENV_FILE: ".env",
       },
       stdio: "pipe",
     }),
@@ -284,6 +287,7 @@ ${syncBlock}
         PATH: `${binDir}:${process.env.PATH}`,
         DEPLOY_DIR: workdir,
         ENV_SYNC_MODE: "infisical-export",
+        ENV_FILE: ".env",
       },
       stdio: "pipe",
     }),
@@ -291,7 +295,8 @@ ${syncBlock}
   assert.equal(readFileSync(envPath, "utf8"), "OLD_SECRET=keep\n");
   assert.equal(existsSync(path.join(workdir, ".env.tmp")), false);
 
-  // 3. Successful universal-auth login + infisical export atomically replaces .env with mode 0600
+  // 3. Successful universal-auth login + infisical export (with .infisical.json projectId) atomically replaces .env.production with mode 0600
+  writeFileSync(path.join(workdir, ".infisical.json"), JSON.stringify({ workspaceId: "proj-uuid-123" }));
   writeFileSync(
     mockInfisical,
     `#!/bin/bash
@@ -302,6 +307,7 @@ if [ "$1" = "login" ]; then
 fi
 if [ "$1" = "export" ]; then
   [ "\${INFISICAL_TOKEN:-}" = "mock-jwt-token" ] || exit 3
+  [[ "$*" == *"--projectId proj-uuid-123"* ]] || exit 5
   echo "NEW_SECRET=fresh"
   exit 0
 fi
@@ -314,13 +320,15 @@ exit 4
       PATH: `${binDir}:${process.env.PATH}`,
       DEPLOY_DIR: workdir,
       ENV_SYNC_MODE: "infisical-export",
+      ENV_FILE: ".env.production",
       INFISICAL_CLIENT_ID: "client-id-123",
       INFISICAL_CLIENT_SECRET: "super-secret",
       INFISICAL_API_URL: "https://secrets.langlink.tech/api",
     },
     stdio: "pipe",
   });
-  assert.equal(readFileSync(envPath, "utf8"), "NEW_SECRET=fresh\n");
-  assert.equal(statSync(envPath).mode & 0o777, 0o600);
-  assert.equal(existsSync(path.join(workdir, ".env.tmp")), false);
+  const prodEnvPath = path.join(workdir, ".env.production");
+  assert.equal(readFileSync(prodEnvPath, "utf8"), "NEW_SECRET=fresh\n");
+  assert.equal(statSync(prodEnvPath).mode & 0o777, 0o600);
+  assert.equal(existsSync(path.join(workdir, ".env.production.tmp")), false);
 });

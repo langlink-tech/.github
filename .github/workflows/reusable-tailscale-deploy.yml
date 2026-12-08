@@ -13,10 +13,15 @@ on:
         type: string
         default: ""
       env_sync_mode:
-        description: How to manage .env on the VPS (infisical-export or existing-file).
+        description: How to manage the env file on the VPS (infisical-export or existing-file).
         required: false
         type: string
         default: infisical-export
+      env_file:
+        description: Relative env filename in the VPS project directory (e.g. .env or .env.production).
+        required: false
+        type: string
+        default: .env
       deploy_script:
         description: Optional relative path to a project deploy script on the VPS (e.g. scripts/deploy.sh).
         required: false
@@ -82,6 +87,7 @@ jobs:
       host_slug: ${{ steps.validate.outputs.host_slug }}
       deploy_sha: ${{ steps.validate.outputs.deploy_sha }}
       env_sync_mode: ${{ steps.validate.outputs.env_sync_mode }}
+      env_file: ${{ steps.validate.outputs.env_file }}
       deploy_script: ${{ steps.validate.outputs.deploy_script }}
       healthcheck_url: ${{ steps.validate.outputs.healthcheck_url }}
       compose_files: ${{ steps.validate.outputs.compose_files }}
@@ -99,6 +105,7 @@ jobs:
           INPUT_HOST_SLUG: ${{ inputs.host_slug }}
           INPUT_DEPLOY_SHA: ${{ inputs.deploy_sha }}
           INPUT_ENV_SYNC_MODE: ${{ inputs.env_sync_mode }}
+          INPUT_ENV_FILE: ${{ inputs.env_file }}
           INPUT_DEPLOY_SCRIPT: ${{ inputs.deploy_script }}
           INPUT_HEALTHCHECK_URL: ${{ inputs.healthcheck_url }}
           INPUT_COMPOSE_FILES: ${{ inputs.compose_files }}
@@ -135,7 +142,7 @@ jobs:
             exit 1
           fi
 
-          # 4. Validate env_sync_mode
+          # 4. Validate env_sync_mode and env_file
           case "${INPUT_ENV_SYNC_MODE}" in
             infisical-export|existing-file) ;;
             *)
@@ -143,6 +150,10 @@ jobs:
               exit 1
               ;;
           esac
+          if [[ "${INPUT_ENV_FILE}" == *..* ]] || ! [[ "${INPUT_ENV_FILE}" =~ ^[a-zA-Z0-9._-]+$ ]]; then
+            echo "::error::env_file must be a safe filename matching ^[a-zA-Z0-9._-]+$ without '..' or '/'"
+            exit 1
+          fi
 
           # 5. Validate optional deploy_script (relative path, no .., no leading /, no metacharacters)
           if [ -n "${INPUT_DEPLOY_SCRIPT}" ]; then
@@ -205,6 +216,7 @@ jobs:
             echo "host_slug=${INPUT_HOST_SLUG}"
             echo "deploy_sha=${DEPLOY_SHA}"
             echo "env_sync_mode=${INPUT_ENV_SYNC_MODE}"
+            echo "env_file=${INPUT_ENV_FILE}"
             echo "deploy_script=${INPUT_DEPLOY_SCRIPT}"
             echo "healthcheck_url=${INPUT_HEALTHCHECK_URL}"
             echo "compose_files=${NORMALIZED_COMPOSE}"
@@ -299,6 +311,7 @@ jobs:
           DEPLOY_SHA: ${{ needs.prepare.outputs.deploy_sha }}
           APP_IMAGE: ${{ needs.prepare.outputs.app_image }}
           ENV_SYNC_MODE: ${{ needs.prepare.outputs.env_sync_mode }}
+          ENV_FILE: ${{ needs.prepare.outputs.env_file }}
           COMPOSE_FILES: ${{ needs.prepare.outputs.compose_files }}
           IMAGE_ENV_VAR: ${{ needs.prepare.outputs.image_env_var }}
           DEPLOY_SCRIPT: ${{ needs.prepare.outputs.deploy_script }}
@@ -383,6 +396,7 @@ jobs:
             printf 'APP_IMAGE=%q\n' "${APP_IMAGE}"
             printf 'IMAGE_ENV_VAR=%q\n' "${IMAGE_ENV_VAR}"
             printf 'ENV_SYNC_MODE=%q\n' "${ENV_SYNC_MODE}"
+            printf 'ENV_FILE=%q\n' "${ENV_FILE}"
             printf 'COMPOSE_FILES=%q\n' "${COMPOSE_FILES}"
             printf 'DEPLOY_SCRIPT=%q\n' "${DEPLOY_SCRIPT}"
             printf 'HEALTHCHECK_URL=%q\n' "${HEALTHCHECK_URL}"
@@ -437,9 +451,10 @@ jobs:
           fi
 
           # Atomic .env sync or existing-file verification
+          ENV_TARGET_FILE="${DEPLOY_DIR}/${ENV_FILE}"
           if [ "${ENV_SYNC_MODE}" = "infisical-export" ]; then
             command -v infisical >/dev/null
-            ENV_TMP_FILE="${DEPLOY_DIR}/.env.tmp"
+            ENV_TMP_FILE="${ENV_TARGET_FILE}.tmp"
             (
               umask 077
               if [ -f /etc/infisical/credentials ]; then
@@ -452,6 +467,13 @@ jobs:
               if [ -n "${INFISICAL_API_URL:-}" ]; then
                 DOMAIN_ARGS=(--domain "${INFISICAL_API_URL}")
               fi
+              PROJECT_ARGS=()
+              if [ -f "${DEPLOY_DIR}/.infisical.json" ] && command -v jq >/dev/null 2>&1; then
+                INFISICAL_PROJECT_ID="$(jq -r '.workspaceId // empty' "${DEPLOY_DIR}/.infisical.json")"
+                if [ -n "${INFISICAL_PROJECT_ID}" ]; then
+                  PROJECT_ARGS=(--projectId "${INFISICAL_PROJECT_ID}")
+                fi
+              fi
               if [ -z "${INFISICAL_TOKEN:-}" ] && [ -n "${INFISICAL_CLIENT_ID:-}" ] && [ -n "${INFISICAL_CLIENT_SECRET:-}" ]; then
                 INFISICAL_TOKEN="$(INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET="${INFISICAL_CLIENT_SECRET}" \
                   infisical login --method=universal-auth \
@@ -462,26 +484,27 @@ jobs:
                 unset INFISICAL_CLIENT_SECRET
               fi
               rm -f "${ENV_TMP_FILE}"
-              infisical export --env=prod --format=dotenv "${DOMAIN_ARGS[@]}" > "${ENV_TMP_FILE}"
+              infisical export --env=prod --format=dotenv "${DOMAIN_ARGS[@]}" "${PROJECT_ARGS[@]}" > "${ENV_TMP_FILE}"
               if [ ! -s "${ENV_TMP_FILE}" ]; then
-                echo "Refusing to replace .env: exported .env.tmp is empty" >&2
+                echo "Refusing to replace ${ENV_FILE}: exported .tmp is empty" >&2
                 rm -f "${ENV_TMP_FILE}"
                 exit 1
               fi
               chmod 600 "${ENV_TMP_FILE}"
-              mv -f "${ENV_TMP_FILE}" "${DEPLOY_DIR}/.env"
+              mv -f "${ENV_TMP_FILE}" "${ENV_TARGET_FILE}"
             )
             ENV_TMP_FILE=""
           else
-            if [ ! -s "${DEPLOY_DIR}/.env" ]; then
-              echo "Refusing to deploy in existing-file mode: .env is missing or empty" >&2
+            if [ ! -s "${ENV_TARGET_FILE}" ]; then
+              echo "Refusing to deploy in existing-file mode: ${ENV_FILE} is missing or empty" >&2
               exit 1
             fi
-            if [ -f "${DEPLOY_DIR}/.env.example" ] && cmp -s "${DEPLOY_DIR}/.env" "${DEPLOY_DIR}/.env.example"; then
-              echo "Refusing to deploy with .env identical to .env.example" >&2
+            if [ -f "${DEPLOY_DIR}/.env.example" ] && cmp -s "${ENV_TARGET_FILE}" "${DEPLOY_DIR}/.env.example"; then
+              echo "Refusing to deploy with ${ENV_FILE} identical to .env.example" >&2
               exit 1
             fi
           fi
+          export ENV_FILE="${ENV_FILE}"
 
           export "${IMAGE_ENV_VAR}=${APP_IMAGE}"
           export APP_IMAGE="${APP_IMAGE}"
