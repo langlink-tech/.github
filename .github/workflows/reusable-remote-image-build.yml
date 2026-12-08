@@ -17,15 +17,35 @@ on:
         required: false
         type: boolean
         default: false
+      host_slug:
+        description: Optional Infisical host slug under /ci-cd/hosts/<host_slug>; when set, enables zero-secret Infisical OIDC mode.
+        required: false
+        type: string
+        default: ""
+      infisical_identity_id:
+        description: Non-secret Infisical OIDC Machine Identity UUID (required when host_slug is set).
+        required: false
+        type: string
+        default: ""
+      infisical_project_slug:
+        description: Infisical project slug holding /ci-cd/shared/tailscale and /ci-cd/hosts/<host_slug>.
+        required: false
+        type: string
+        default: cicd-deploy-tech-prod
+      infisical_domain:
+        description: Infisical instance origin URL (without /api).
+        required: false
+        type: string
+        default: https://secrets.langlink.tech
     secrets:
       TAILSCALE_OAUTH_CLIENT_ID:
-        required: true
+        required: false
       TAILSCALE_OAUTH_SECRET:
-        required: true
+        required: false
       SERVER_HOST:
-        required: true
+        required: false
       SERVER_USER:
-        required: true
+        required: false
       SERVER_HOST_KEY:
         description: Pinned SSH host key line(s) for SERVER_HOST ("<keytype> <base64>" or full known_hosts lines). Strongly recommended; without it the first connection is trusted (TOFU) and a warning is emitted.
         required: false
@@ -34,6 +54,7 @@ on:
 
 permissions:
   contents: read
+  id-token: write
 
 concurrency:
   group: remote-image-build-${{ github.repository }}
@@ -45,6 +66,11 @@ jobs:
     steps:
       - name: Resolve immutable build SHA
         id: meta
+        env:
+          INPUT_HOST_SLUG: ${{ inputs.host_slug }}
+          INPUT_INFISICAL_IDENTITY_ID: ${{ inputs.infisical_identity_id }}
+          INPUT_INFISICAL_PROJECT_SLUG: ${{ inputs.infisical_project_slug }}
+          INPUT_INFISICAL_DOMAIN: ${{ inputs.infisical_domain }}
         run: |
           set -euo pipefail
           BUILD_SHA="${GITHUB_SHA}"
@@ -63,22 +89,65 @@ jobs:
               exit 1
               ;;
           esac
+          if [ -n "${INPUT_HOST_SLUG}" ]; then
+            [[ "${INPUT_HOST_SLUG}" =~ ^[a-z0-9-]+$ ]] || {
+              echo "host_slug must match ^[a-z0-9-]+$"
+              exit 1
+            }
+            [[ "${INPUT_INFISICAL_IDENTITY_ID}" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] || {
+              echo "infisical_identity_id must be a valid UUID when host_slug is set"
+              exit 1
+            }
+            [[ "${INPUT_INFISICAL_PROJECT_SLUG}" =~ ^[a-z0-9-]+$ ]] || {
+              echo "infisical_project_slug must match ^[a-z0-9-]+$"
+              exit 1
+            }
+            [[ "${INPUT_INFISICAL_DOMAIN}" =~ ^https://[a-zA-Z0-9.-]+$ ]] || {
+              echo "infisical_domain must be an https:// origin"
+              exit 1
+            }
+          fi
           echo "build_sha=${BUILD_SHA}" >> "${GITHUB_OUTPUT}"
+          echo "host_slug=${INPUT_HOST_SLUG}" >> "${GITHUB_OUTPUT}"
+
+      - name: Fetch Tailscale OAuth credentials from Infisical (OIDC)
+        if: steps.meta.outputs.host_slug != ''
+        uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
+        with:
+          method: oidc
+          identity-id: ${{ inputs.infisical_identity_id }}
+          oidc-audience: ${{ inputs.infisical_domain }}
+          domain: ${{ inputs.infisical_domain }}
+          project-slug: ${{ inputs.infisical_project_slug }}
+          env-slug: prod
+          secret-path: /ci-cd/shared/tailscale
+
+      - name: Fetch host SSH metadata from Infisical (OIDC)
+        if: steps.meta.outputs.host_slug != ''
+        uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
+        with:
+          method: oidc
+          identity-id: ${{ inputs.infisical_identity_id }}
+          oidc-audience: ${{ inputs.infisical_domain }}
+          domain: ${{ inputs.infisical_domain }}
+          project-slug: ${{ inputs.infisical_project_slug }}
+          env-slug: prod
+          secret-path: /ci-cd/hosts/${{ steps.meta.outputs.host_slug }}
 
       - name: Setup Tailscale (OAuth)
         uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
         with:
-          oauth-client-id: ${{ secrets.TAILSCALE_OAUTH_CLIENT_ID }}
-          oauth-secret: ${{ secrets.TAILSCALE_OAUTH_SECRET }}
+          oauth-client-id: ${{ secrets.TAILSCALE_OAUTH_CLIENT_ID || env.TAILSCALE_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TAILSCALE_OAUTH_SECRET || env.TAILSCALE_OAUTH_SECRET }}
           tags: tag:ci-cd
           version: 1.86.2
           args: --ssh
 
       - name: Build image on server via Tailscale SSH
         env:
-          SSH_HOST: ${{ secrets.SERVER_HOST }}
-          SSH_USER: ${{ secrets.SERVER_USER }}
-          SSH_HOST_KEY: ${{ secrets.SERVER_HOST_KEY }}
+          SSH_HOST: ${{ secrets.SERVER_HOST || env.SERVER_HOST }}
+          SSH_USER: ${{ secrets.SERVER_USER || env.SERVER_USER }}
+          SSH_HOST_KEY: ${{ secrets.SERVER_HOST_KEY || env.SERVER_HOST_KEY }}
           BUILD_SHA: ${{ steps.meta.outputs.build_sha }}
           PROJECT_NAME: ${{ inputs.project_name }}
           COMPOSE_FILE: ${{ inputs.compose_file }}
@@ -86,6 +155,11 @@ jobs:
           FORCE_REBUILD: ${{ inputs.force_rebuild && 'true' || 'false' }}
         run: |
           set -euo pipefail
+          unset TAILSCALE_OAUTH_CLIENT_ID TAILSCALE_OAUTH_SECRET
+          if [ -z "${SSH_HOST}" ] || [ -z "${SSH_USER}" ]; then
+            echo "SERVER_HOST and SERVER_USER are required (via Infisical OIDC host_slug or secrets)"
+            exit 1
+          fi
           if [ -z "${COMPOSE_FILE}" ] || [[ "${COMPOSE_FILE}" == *..* ]] \
             || [[ "${COMPOSE_FILE}" =~ [[:cntrl:]/\\] ]]; then
             echo "COMPOSE_FILE must be a relative basename (no slashes, no control characters, no ..)"

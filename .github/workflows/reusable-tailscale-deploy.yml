@@ -1,0 +1,530 @@
+name: Reusable Tailscale SSH deploy (OIDC)
+
+on:
+  workflow_call:
+    inputs:
+      host_slug:
+        description: Target host slug under /ci-cd/hosts/<host_slug> in Infisical (lowercase alphanumeric and hyphens).
+        required: true
+        type: string
+      deploy_sha:
+        description: Optional 40-character lowercase commit SHA to deploy; defaults to workflow_run.head_sha or github.sha.
+        required: false
+        type: string
+        default: ""
+      env_sync_mode:
+        description: How to manage .env on the VPS (infisical-export or existing-file).
+        required: false
+        type: string
+        default: infisical-export
+      deploy_script:
+        description: Optional relative path to a project deploy script on the VPS (e.g. scripts/deploy.sh).
+        required: false
+        type: string
+        default: ""
+      healthcheck_url:
+        description: Optional localhost healthcheck URL (http://127.0.0.1:<port>/path).
+        required: false
+        type: string
+        default: ""
+      compose_files:
+        description: Space- or comma-separated relative Docker Compose filenames.
+        required: false
+        type: string
+        default: docker-compose.yml
+      image_env_var:
+        description: Environment variable name exporting the resolved immutable GHCR image digest.
+        required: false
+        type: string
+        default: APP_IMAGE
+      infisical_identity_id:
+        description: Non-secret Infisical OIDC Machine Identity UUID for this repository or org.
+        required: true
+        type: string
+      infisical_project_slug:
+        description: Infisical project slug holding /ci-cd/shared/tailscale and /ci-cd/hosts/<host_slug>.
+        required: false
+        type: string
+        default: cicd-deploy-tech-prod
+      infisical_domain:
+        description: Infisical instance origin URL (without /api).
+        required: false
+        type: string
+        default: https://secrets.langlink.tech
+      environment:
+        description: GitHub Actions deployment environment name.
+        required: false
+        type: string
+        default: production
+      tailscale_tags:
+        description: Comma-separated Tailscale ACL tags for ephemeral CI runner nodes.
+        required: false
+        type: string
+        default: tag:ci-cd
+
+permissions:
+  contents: read
+  id-token: write
+  packages: read
+
+concurrency:
+  group: tailscale-deploy-${{ github.repository }}-${{ inputs.environment }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      host_slug: ${{ steps.validate.outputs.host_slug }}
+      deploy_sha: ${{ steps.validate.outputs.deploy_sha }}
+      env_sync_mode: ${{ steps.validate.outputs.env_sync_mode }}
+      deploy_script: ${{ steps.validate.outputs.deploy_script }}
+      healthcheck_url: ${{ steps.validate.outputs.healthcheck_url }}
+      compose_files: ${{ steps.validate.outputs.compose_files }}
+      image_env_var: ${{ steps.validate.outputs.image_env_var }}
+      infisical_identity_id: ${{ steps.validate.outputs.infisical_identity_id }}
+      infisical_project_slug: ${{ steps.validate.outputs.infisical_project_slug }}
+      infisical_domain: ${{ steps.validate.outputs.infisical_domain }}
+      tailscale_tags: ${{ steps.validate.outputs.tailscale_tags }}
+      app_image: ${{ steps.resolve_image.outputs.app_image }}
+
+    steps:
+      - name: Validate inputs and resolve deploy SHA
+        id: validate
+        env:
+          INPUT_HOST_SLUG: ${{ inputs.host_slug }}
+          INPUT_DEPLOY_SHA: ${{ inputs.deploy_sha }}
+          INPUT_ENV_SYNC_MODE: ${{ inputs.env_sync_mode }}
+          INPUT_DEPLOY_SCRIPT: ${{ inputs.deploy_script }}
+          INPUT_HEALTHCHECK_URL: ${{ inputs.healthcheck_url }}
+          INPUT_COMPOSE_FILES: ${{ inputs.compose_files }}
+          INPUT_IMAGE_ENV_VAR: ${{ inputs.image_env_var }}
+          INPUT_INFISICAL_IDENTITY_ID: ${{ inputs.infisical_identity_id }}
+          INPUT_INFISICAL_PROJECT_SLUG: ${{ inputs.infisical_project_slug }}
+          INPUT_INFISICAL_DOMAIN: ${{ inputs.infisical_domain }}
+          INPUT_TAILSCALE_TAGS: ${{ inputs.tailscale_tags }}
+          WORKFLOW_RUN_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          REPO_NAME: ${{ github.event.repository.name }}
+        run: |
+          set -euo pipefail
+
+          # 1. Validate repository name used for VPS deploy path
+          if ! [[ "${REPO_NAME}" =~ ^[a-zA-Z0-9._-]+$ ]] || [[ "${REPO_NAME}" == *..* ]]; then
+            echo "::error::Invalid repository name: ${REPO_NAME}"
+            exit 1
+          fi
+
+          # 2. Validate host_slug
+          if ! [[ "${INPUT_HOST_SLUG}" =~ ^[a-z0-9-]+$ ]]; then
+            echo "::error::host_slug must match ^[a-z0-9-]+$"
+            exit 1
+          fi
+
+          # 3. Resolve and validate deploy_sha
+          DEPLOY_SHA="${INPUT_DEPLOY_SHA}"
+          if [ -z "${DEPLOY_SHA}" ]; then
+            DEPLOY_SHA="${WORKFLOW_RUN_HEAD_SHA:-${GITHUB_SHA}}"
+          fi
+          DEPLOY_SHA="$(printf '%s' "${DEPLOY_SHA}" | tr '[:upper:]' '[:lower:]' | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+          if ! [[ "${DEPLOY_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::deploy_sha must be a 40-character lowercase hexadecimal SHA"
+            exit 1
+          fi
+
+          # 4. Validate env_sync_mode
+          case "${INPUT_ENV_SYNC_MODE}" in
+            infisical-export|existing-file) ;;
+            *)
+              echo "::error::env_sync_mode must be 'infisical-export' or 'existing-file'"
+              exit 1
+              ;;
+          esac
+
+          # 5. Validate optional deploy_script (relative path, no .., no leading /, no metacharacters)
+          if [ -n "${INPUT_DEPLOY_SCRIPT}" ]; then
+            if [[ "${INPUT_DEPLOY_SCRIPT}" == /* ]] \
+              || [[ "${INPUT_DEPLOY_SCRIPT}" == *..* ]] \
+              || ! [[ "${INPUT_DEPLOY_SCRIPT}" =~ ^[a-zA-Z0-9._/-]+$ ]]; then
+              echo "::error::deploy_script must be a safe relative path matching ^[a-zA-Z0-9._/-]+$ without '..' or leading '/'"
+              exit 1
+            fi
+          fi
+
+          # 6. Validate optional healthcheck_url (localhost HTTP only)
+          if [ -n "${INPUT_HEALTHCHECK_URL}" ]; then
+            if ! [[ "${INPUT_HEALTHCHECK_URL}" =~ ^http://127\.0\.0\.1:[0-9]+(/[^[:space:]\'\"]*)?$ ]]; then
+              echo "::error::healthcheck_url must match ^http://127\\.0\\.0\\.1:[0-9]+(/[^\\s'\"]*)?$"
+              exit 1
+            fi
+          fi
+
+          # 7. Validate compose_files (space/comma-separated safe relative paths)
+          NORMALIZED_COMPOSE="$(printf '%s' "${INPUT_COMPOSE_FILES}" | tr ',' ' ')"
+          COMPOSE_COUNT=0
+          for cf in ${NORMALIZED_COMPOSE}; do
+            if [[ "${cf}" == /* ]] || [[ "${cf}" == *..* ]] || ! [[ "${cf}" =~ ^[a-zA-Z0-9._/-]+$ ]]; then
+              echo "::error::compose_files entry '${cf}' must be a safe relative path without '..' or leading '/'"
+              exit 1
+            fi
+            COMPOSE_COUNT=$((COMPOSE_COUNT + 1))
+          done
+          if [ "${COMPOSE_COUNT}" -eq 0 ]; then
+            echo "::error::compose_files must contain at least one file"
+            exit 1
+          fi
+
+          # 8. Validate image_env_var
+          if ! [[ "${INPUT_IMAGE_ENV_VAR}" =~ ^[A-Z][A-Z0-9_]*$ ]]; then
+            echo "::error::image_env_var must match ^[A-Z][A-Z0-9_]*$"
+            exit 1
+          fi
+
+          # 9. Validate Infisical and Tailscale non-secret inputs
+          if ! [[ "${INPUT_INFISICAL_IDENTITY_ID}" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
+            echo "::error::infisical_identity_id must be a valid UUID"
+            exit 1
+          fi
+          if ! [[ "${INPUT_INFISICAL_PROJECT_SLUG}" =~ ^[a-z0-9-]+$ ]]; then
+            echo "::error::infisical_project_slug must match ^[a-z0-9-]+$"
+            exit 1
+          fi
+          if ! [[ "${INPUT_INFISICAL_DOMAIN}" =~ ^https://[a-zA-Z0-9.-]+$ ]]; then
+            echo "::error::infisical_domain must be an https:// origin without path or credentials"
+            exit 1
+          fi
+          if ! [[ "${INPUT_TAILSCALE_TAGS}" =~ ^tag:[a-z0-9-]+(,tag:[a-z0-9-]+)*$ ]]; then
+            echo "::error::tailscale_tags must be comma-separated tag:<name> values"
+            exit 1
+          fi
+
+          {
+            echo "host_slug=${INPUT_HOST_SLUG}"
+            echo "deploy_sha=${DEPLOY_SHA}"
+            echo "env_sync_mode=${INPUT_ENV_SYNC_MODE}"
+            echo "deploy_script=${INPUT_DEPLOY_SCRIPT}"
+            echo "healthcheck_url=${INPUT_HEALTHCHECK_URL}"
+            echo "compose_files=${NORMALIZED_COMPOSE}"
+            echo "image_env_var=${INPUT_IMAGE_ENV_VAR}"
+            echo "infisical_identity_id=${INPUT_INFISICAL_IDENTITY_ID}"
+            echo "infisical_project_slug=${INPUT_INFISICAL_PROJECT_SLUG}"
+            echo "infisical_domain=${INPUT_INFISICAL_DOMAIN}"
+            echo "tailscale_tags=${INPUT_TAILSCALE_TAGS}"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Resolve immutable GHCR image digest
+        id: resolve_image
+        env:
+          DEPLOY_SHA: ${{ steps.validate.outputs.deploy_sha }}
+          GHCR_USERNAME: ${{ github.actor }}
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          echo "::add-mask::${GHCR_TOKEN}"
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+
+          REPO_LOWER="$(printf '%s' "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          IMAGE_REPO="ghcr.io/${REPO_LOWER}"
+
+          printf '%s' "${GHCR_TOKEN}" | docker login ghcr.io -u "${GHCR_USERNAME}" --password-stdin
+          unset GHCR_TOKEN
+
+          DIGEST=""
+          for tag in "${DEPLOY_SHA}" "sha-${DEPLOY_SHA}"; do
+            if CANDIDATE="$(docker buildx imagetools inspect "${IMAGE_REPO}:${tag}" --format '{{printf "%s" .Manifest.Digest}}' 2>/dev/null)"; then
+              CANDIDATE="$(printf '%s' "${CANDIDATE}" | tr -d '[:space:]')"
+              if [[ "${CANDIDATE}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+                DIGEST="${CANDIDATE}"
+                break
+              fi
+            fi
+          done
+
+          if [ -z "${DIGEST}" ]; then
+            echo "::error::Unable to resolve immutable sha256 digest for ${IMAGE_REPO}:${DEPLOY_SHA} or ${IMAGE_REPO}:sha-${DEPLOY_SHA}"
+            exit 1
+          fi
+
+          APP_IMAGE="${IMAGE_REPO}@${DIGEST}"
+          echo "app_image=${APP_IMAGE}" >> "${GITHUB_OUTPUT}"
+          echo "Resolved immutable image: ${APP_IMAGE}"
+
+  deploy:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: ${{ inputs.environment }}
+    permissions:
+      id-token: write
+      packages: read
+
+    steps:
+      - name: Fetch Tailscale OAuth credentials from Infisical (OIDC)
+        uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
+        with:
+          method: oidc
+          identity-id: ${{ needs.prepare.outputs.infisical_identity_id }}
+          oidc-audience: ${{ needs.prepare.outputs.infisical_domain }}
+          domain: ${{ needs.prepare.outputs.infisical_domain }}
+          project-slug: ${{ needs.prepare.outputs.infisical_project_slug }}
+          env-slug: prod
+          secret-path: /ci-cd/shared/tailscale
+
+      - name: Fetch host SSH metadata from Infisical (OIDC)
+        uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
+        with:
+          method: oidc
+          identity-id: ${{ needs.prepare.outputs.infisical_identity_id }}
+          oidc-audience: ${{ needs.prepare.outputs.infisical_domain }}
+          domain: ${{ needs.prepare.outputs.infisical_domain }}
+          project-slug: ${{ needs.prepare.outputs.infisical_project_slug }}
+          env-slug: prod
+          secret-path: /ci-cd/hosts/${{ needs.prepare.outputs.host_slug }}
+
+      - name: Setup Tailscale (OAuth)
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ env.TAILSCALE_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ env.TAILSCALE_OAUTH_SECRET }}
+          tags: ${{ needs.prepare.outputs.tailscale_tags }}
+          version: 1.86.2
+          args: --ssh
+
+      - name: Deploy to VPS via Tailscale SSH
+        env:
+          REPO_NAME: ${{ github.event.repository.name }}
+          DEPLOY_SHA: ${{ needs.prepare.outputs.deploy_sha }}
+          APP_IMAGE: ${{ needs.prepare.outputs.app_image }}
+          ENV_SYNC_MODE: ${{ needs.prepare.outputs.env_sync_mode }}
+          COMPOSE_FILES: ${{ needs.prepare.outputs.compose_files }}
+          IMAGE_ENV_VAR: ${{ needs.prepare.outputs.image_env_var }}
+          DEPLOY_SCRIPT: ${{ needs.prepare.outputs.deploy_script }}
+          HEALTHCHECK_URL: ${{ needs.prepare.outputs.healthcheck_url }}
+          GHCR_USERNAME: ${{ github.actor }}
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          unset TAILSCALE_OAUTH_CLIENT_ID TAILSCALE_OAUTH_SECRET
+          echo "::add-mask::${GHCR_TOKEN}"
+
+          # Defense-in-depth: re-verify GHCR image prefix & immutable digest
+          REPO_LOWER="$(printf '%s' "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          if ! [[ "${APP_IMAGE}" =~ ^ghcr\.io/${REPO_LOWER}@sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::Refusing deployment: APP_IMAGE is not an immutable digest for ghcr.io/${REPO_LOWER}"
+            exit 1
+          fi
+
+          # Lock deploy directory to /opt/tech-dept/projects/<repo_name>
+          if ! [[ "${REPO_NAME}" =~ ^[a-zA-Z0-9._-]+$ ]] || [[ "${REPO_NAME}" == *..* ]]; then
+            echo "::error::Invalid repository name: ${REPO_NAME}"
+            exit 1
+          fi
+          DEPLOY_DIR="/opt/tech-dept/projects/${REPO_NAME}"
+
+          # Require host metadata from Infisical (strict pinning, no TOFU)
+          if [ -z "${SERVER_HOST:-}" ] || [ -z "${SERVER_USER:-}" ] || [ -z "${SERVER_HOST_KEY:-}" ]; then
+            echo "::error::Missing required host metadata (SERVER_HOST, SERVER_USER, SERVER_HOST_KEY) from Infisical"
+            exit 1
+          fi
+
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          : > ~/.ssh/known_hosts
+          PINNED_KEY_COUNT=0
+          while IFS= read -r key_line || [ -n "${key_line}" ]; do
+            key_line="$(printf '%s' "${key_line}" | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+            [ -z "${key_line}" ] && continue
+            case "${key_line}" in
+              ssh-*|ecdsa-*|sk-*)
+                printf '%s %s\n' "${SERVER_HOST}" "${key_line}" >> ~/.ssh/known_hosts
+                PINNED_KEY_COUNT=$((PINNED_KEY_COUNT + 1))
+                ;;
+              *)
+                if [ "$(printf '%s\n' "${key_line}" | awk '{print NF}')" -ge 3 ]; then
+                  printf '%s\n' "${key_line}" >> ~/.ssh/known_hosts
+                  PINNED_KEY_COUNT=$((PINNED_KEY_COUNT + 1))
+                else
+                  echo "::error::Invalid SERVER_HOST_KEY line format"
+                  exit 1
+                fi
+                ;;
+            esac
+          done <<< "${SERVER_HOST_KEY}"
+          if [ "${PINNED_KEY_COUNT}" -eq 0 ]; then
+            echo "::error::SERVER_HOST_KEY produced no valid known_hosts entries"
+            exit 1
+          fi
+          chmod 600 ~/.ssh/known_hosts
+
+          cat > ~/.ssh/config << EOF
+          Host ${SERVER_HOST}
+              User ${SERVER_USER}
+              StrictHostKeyChecking yes
+              UserKnownHostsFile ~/.ssh/known_hosts
+              ConnectTimeout 30
+          EOF
+          chmod 600 ~/.ssh/config
+
+          # Wait for Tailscale node to come online
+          for _ in $(seq 1 30); do
+            if tailscale status --json | jq -r '.Self.Online' | grep -q true; then
+              break
+            fi
+            sleep 2
+          done
+
+          # Pass GHCR_TOKEN and deploy params via stdin only (never via ssh argv / env)
+          {
+            printf 'DEPLOY_DIR=%q\n' "${DEPLOY_DIR}"
+            printf 'DEPLOY_SHA=%q\n' "${DEPLOY_SHA}"
+            printf 'APP_IMAGE=%q\n' "${APP_IMAGE}"
+            printf 'IMAGE_ENV_VAR=%q\n' "${IMAGE_ENV_VAR}"
+            printf 'ENV_SYNC_MODE=%q\n' "${ENV_SYNC_MODE}"
+            printf 'COMPOSE_FILES=%q\n' "${COMPOSE_FILES}"
+            printf 'DEPLOY_SCRIPT=%q\n' "${DEPLOY_SCRIPT}"
+            printf 'HEALTHCHECK_URL=%q\n' "${HEALTHCHECK_URL}"
+            printf 'GHCR_USERNAME=%q\n' "${GHCR_USERNAME}"
+            printf 'GHCR_TOKEN=%q\n' "${GHCR_TOKEN}"
+            cat << 'REMOTE'
+          set -euo pipefail
+          export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin:${HOME}/.local/bin"
+
+          ENV_TMP_FILE=""
+          cleanup() {
+            if [ -n "${ENV_TMP_FILE:-}" ]; then
+              rm -f "${ENV_TMP_FILE}"
+            fi
+            docker logout ghcr.io >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          if [ ! -d "${DEPLOY_DIR}" ]; then
+            echo "Deploy directory does not exist: ${DEPLOY_DIR}" >&2
+            exit 1
+          fi
+          cd "${DEPLOY_DIR}"
+          echo "Working directory: $(pwd)"
+
+          command -v git >/dev/null
+          command -v docker >/dev/null
+          docker compose version >/dev/null
+          docker info >/dev/null
+
+          # Refuse to check out over local tracked changes and never --force
+          if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+            echo "Refusing to check out over local tracked changes on the host" >&2
+            git status --short --untracked-files=no >&2
+            exit 1
+          fi
+
+          git fetch --tags origin main
+          git fetch origin "${DEPLOY_SHA}"
+          git merge-base --is-ancestor "${DEPLOY_SHA}" origin/main
+
+          # Log in to GHCR via stdin and pull immutable image before checkout/deploy
+          printf '%s' "${GHCR_TOKEN}" | docker login ghcr.io -u "${GHCR_USERNAME}" --password-stdin
+          unset GHCR_TOKEN
+          docker pull "${APP_IMAGE}"
+
+          git checkout --detach "${DEPLOY_SHA}"
+          HEAD_SHA="$(git rev-parse HEAD)"
+          if [ "${HEAD_SHA}" != "${DEPLOY_SHA}" ]; then
+            echo "Checkout SHA ${HEAD_SHA} does not match target SHA ${DEPLOY_SHA}" >&2
+            exit 1
+          fi
+
+          # Atomic .env sync or existing-file verification
+          if [ "${ENV_SYNC_MODE}" = "infisical-export" ]; then
+            command -v infisical >/dev/null
+            ENV_TMP_FILE="${DEPLOY_DIR}/.env.tmp"
+            (
+              umask 077
+              if [ -f /etc/infisical/credentials ]; then
+                set -a
+                # shellcheck disable=SC1091
+                source /etc/infisical/credentials
+                set +a
+              fi
+              DOMAIN_ARGS=()
+              if [ -n "${INFISICAL_API_URL:-}" ]; then
+                DOMAIN_ARGS=(--domain "${INFISICAL_API_URL}")
+              fi
+              if [ -z "${INFISICAL_TOKEN:-}" ] && [ -n "${INFISICAL_CLIENT_ID:-}" ] && [ -n "${INFISICAL_CLIENT_SECRET:-}" ]; then
+                INFISICAL_TOKEN="$(INFISICAL_UNIVERSAL_AUTH_CLIENT_SECRET="${INFISICAL_CLIENT_SECRET}" \
+                  infisical login --method=universal-auth \
+                  --client-id="${INFISICAL_CLIENT_ID}" \
+                  "${DOMAIN_ARGS[@]}" \
+                  --silent --plain)"
+                export INFISICAL_TOKEN
+                unset INFISICAL_CLIENT_SECRET
+              fi
+              rm -f "${ENV_TMP_FILE}"
+              infisical export --env=prod --format=dotenv "${DOMAIN_ARGS[@]}" > "${ENV_TMP_FILE}"
+              if [ ! -s "${ENV_TMP_FILE}" ]; then
+                echo "Refusing to replace .env: exported .env.tmp is empty" >&2
+                rm -f "${ENV_TMP_FILE}"
+                exit 1
+              fi
+              chmod 600 "${ENV_TMP_FILE}"
+              mv -f "${ENV_TMP_FILE}" "${DEPLOY_DIR}/.env"
+            )
+            ENV_TMP_FILE=""
+          else
+            if [ ! -s "${DEPLOY_DIR}/.env" ]; then
+              echo "Refusing to deploy in existing-file mode: .env is missing or empty" >&2
+              exit 1
+            fi
+            if [ -f "${DEPLOY_DIR}/.env.example" ] && cmp -s "${DEPLOY_DIR}/.env" "${DEPLOY_DIR}/.env.example"; then
+              echo "Refusing to deploy with .env identical to .env.example" >&2
+              exit 1
+            fi
+          fi
+
+          export "${IMAGE_ENV_VAR}=${APP_IMAGE}"
+          export APP_IMAGE="${APP_IMAGE}"
+          export DEPLOY_SHA="${DEPLOY_SHA}"
+
+          if [ -n "${DEPLOY_SCRIPT}" ]; then
+            if [ ! -f "${DEPLOY_SCRIPT}" ]; then
+              echo "Configured deploy_script not found: ${DEPLOY_SCRIPT}" >&2
+              exit 1
+            fi
+            export CI_MODE_ARG=true
+            export API_IMAGE_ARG="${APP_IMAGE}"
+            bash "${DEPLOY_SCRIPT}" --ci --image "${APP_IMAGE}"
+          else
+            COMPOSE_ARGS=()
+            for cf in ${COMPOSE_FILES}; do
+              if [ ! -f "${cf}" ]; then
+                echo "Compose file not found: ${cf}" >&2
+                exit 1
+              fi
+              COMPOSE_ARGS+=(-f "${cf}")
+            done
+            docker compose "${COMPOSE_ARGS[@]}" pull
+            docker compose "${COMPOSE_ARGS[@]}" up -d --remove-orphans
+          fi
+
+          if [ -n "${HEALTHCHECK_URL}" ]; then
+            HEALTH_OK="false"
+            for _ in $(seq 1 30); do
+              if curl -fsS --max-time 5 "${HEALTHCHECK_URL}" >/dev/null; then
+                echo "Healthcheck passed: ${HEALTHCHECK_URL}"
+                HEALTH_OK="true"
+                break
+              fi
+              sleep 2
+            done
+            if [ "${HEALTH_OK}" != "true" ]; then
+              echo "Healthcheck failed: ${HEALTHCHECK_URL}" >&2
+              if [ -z "${DEPLOY_SCRIPT}" ]; then
+                docker compose "${COMPOSE_ARGS[@]}" logs --tail=50 >&2 || true
+              fi
+              exit 1
+            fi
+          fi
+          REMOTE
+          } | ssh -o BatchMode=yes "${SERVER_HOST}" bash -s
