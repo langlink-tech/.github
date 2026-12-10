@@ -95,7 +95,7 @@ jobs:
           RELEASE_HUB_REF: ${{ inputs.release_hub_ref }}
         run: |
           set -euo pipefail
-          [[ "${PRODUCT_SLUG}" =~ ^[a-z0-9]+(?:-[a-z0-9]+)*$ ]] || {
+          [[ "${PRODUCT_SLUG}" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] || {
             echo "Invalid product_slug: ${PRODUCT_SLUG}"
             exit 1
           }
