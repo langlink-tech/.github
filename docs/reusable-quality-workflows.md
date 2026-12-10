@@ -56,3 +56,8 @@ jobs:
       contents: read
     uses: langlink-tech/.github/.github/workflows/reusable-secret-scan.yml@7717a53d825005835142669a664b64f52f532304 # quality-workflows-v5
 ```
+
+## Release Workflows
+
+- `.github/workflows/reusable-npm-mcp-publish.yml`: packages and verifies `@langlink/*` tarballs (`package_dir`, `package_script`, `artifact_name`), then publishes from `refs/heads/main` with npm Trusted Publishing (`id-token: write`).
+- `.github/workflows/reusable-hub-extension-publish.yml`: builds unpacked Chrome extension ZIPs (`product_slug`, `extension_dir`, `package_script`), checks out pinned `internal-release-hub-cloudflare` (`release_hub_ref`), runs `release-chrome-unpacked.mjs --dry-run`, and publishes only when `dry_run: false`.
