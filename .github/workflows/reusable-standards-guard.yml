@@ -1,0 +1,143 @@
+name: Reusable Standards Guard
+
+on:
+  workflow_call:
+    inputs:
+      enforce_pr_title:
+        description: "Enforce Conventional Commits PR titles when true."
+        required: false
+        type: boolean
+        default: false
+      check_contract_docs:
+        description: "Emit an advisory notice when API, schema, env, or migration files change without doc/ADR updates."
+        required: false
+        type: boolean
+        default: true
+      allow_monorepo_tags:
+        description: "Allow <component>-vX.Y.Z and @scope/pkg@X.Y.Z tags in addition to repo-level SemVer/CalVer tags."
+        required: false
+        type: boolean
+        default: true
+      timeout_minutes:
+        description: "Job timeout in minutes."
+        required: false
+        type: number
+        default: 5
+
+permissions:
+  contents: read
+
+jobs:
+  tag-format:
+    if: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    steps:
+      - name: Validate pushed tag format
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+          ALLOW_MONOREPO: ${{ inputs.allow_monorepo_tags }}
+        run: |
+          python3 - <<'PY'
+          import os, re, sys
+
+          tag = os.environ["TAG_NAME"]
+          allow_monorepo = os.environ.get("ALLOW_MONOREPO", "true").lower() == "true"
+          semver = r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-(?:alpha|beta|rc)\.(?:0|[1-9][0-9]*))?"
+          calver = r"v[0-9]{4}\.(?:0[1-9]|1[0-2])\.(?:0[1-9]|[12][0-9]|3[01])(?:\.[1-9][0-9]*)?"
+          patterns = [semver, calver]
+          if allow_monorepo:
+              patterns.append(rf"[a-z0-9][a-z0-9._-]*-{semver}")
+              patterns.append(
+                  r"@[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*@(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
+                  r"(?:-(?:alpha|beta|rc)\.(?:0|[1-9][0-9]*))?"
+              )
+          pattern = re.compile(r"^(?:" + "|".join(patterns) + r")$")
+
+          if not pattern.match(tag):
+              print(
+                  f"::error::Tag '{tag}' does not match SemVer (vX.Y.Z[-alpha.N|-beta.N|-rc.N]), "
+                  "CalVer milestone (vYYYY.MM.DD[.N]), or allowed monorepo tags.",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+          print(f"Tag '{tag}' matches engineering standards.")
+          PY
+
+  pr-title:
+    if: ${{ github.event_name == 'pull_request' && inputs.enforce_pr_title }}
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    steps:
+      - name: Validate Conventional Commits PR title
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          python3 - <<'PY'
+          import os, re, sys
+
+          title = os.environ["PR_TITLE"]
+          pattern = re.compile(
+              r"^(?:feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)"
+              r"(?:\([a-z0-9._/-]+\))?!?: .+$"
+          )
+          if not pattern.match(title):
+              print(
+                  f"::error::PR title '{title}' must follow Conventional Commits: "
+                  "<type>[optional (scope)][!]: <description>",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+          print(f"PR title '{title}' matches Conventional Commits.")
+          PY
+
+  contract-change-reminder:
+    if: ${{ github.event_name == 'pull_request' && inputs.check_contract_docs }}
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Remind on contract changes without docs or ADR updates
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 - <<'PY'
+          import os, re, subprocess
+
+          diff = subprocess.check_output(
+              ["git", "diff", "--name-only", f"{os.environ['BASE_SHA']}...{os.environ['HEAD_SHA']}"],
+              text=True,
+          )
+          changed = [line.strip() for line in diff.splitlines() if line.strip()]
+          contract_re = re.compile(
+              r"(?:^|/)(?:openapi|swagger|schemas?|migrations?|alembic|prisma|drizzle|api|routes|contracts?)(?:/|\.)"
+              r"|^\.env\.example$|schema\.(?:sql|prisma|json|toml)$",
+              re.IGNORECASE,
+          )
+          doc_re = re.compile(
+              r"(?:^|/)(?:docs|adr|specs)/|(?:^|/)(?:README|CHANGELOG)(?:\.[^/]+)?$|\.md$",
+              re.IGNORECASE,
+          )
+
+          contract_files = [f for f in changed if contract_re.search(f)]
+          doc_files = [f for f in changed if doc_re.search(f)]
+
+          if contract_files and not doc_files:
+              print(
+                  "::notice::API, schema, env, or migration files changed without doc/ADR/spec updates. "
+                  "Confirm whether docs or an ADR under docs/adr/ need updating."
+              )
+              summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+              if summary_path:
+                  with open(summary_path, "a", encoding="utf-8") as fh:
+                      fh.write("### Standards Guard: Contract Change Reminder\n\n")
+                      fh.write("API, schema, env, or migration paths changed with no Markdown/doc/ADR updates:\n\n")
+                      for path in contract_files[:20]:
+                          fh.write(f"- `{path}`\n")
+                      fh.write("\nConfirm whether docs, contracts, or an ADR under `docs/adr/` should be updated.\n")
+          PY
