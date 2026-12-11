@@ -215,6 +215,7 @@ jobs:
     timeout-minutes: 10
     environment: ${{ inputs.environment }}
     permissions:
+      actions: read
       contents: read
       id-token: write
       packages: read
@@ -301,6 +302,8 @@ jobs:
         if: ${{ !inputs.dry_run }}
         working-directory: release-hub
         env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_HUB_REF: ${{ inputs.release_hub_ref }}
           PRODUCT_SLUG: ${{ inputs.product_slug }}
           VERSION: ${{ needs.package.outputs.version }}
           ZIP_NAME: ${{ needs.package.outputs.zip_name }}
