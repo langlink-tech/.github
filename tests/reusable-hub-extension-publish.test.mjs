@@ -50,10 +50,11 @@ test("enforces zero GitHub Secrets, non-secret Infisical inputs, and id-token: w
   assert.deepEqual(wf.jobs.package.permissions, { contents: "read" });
   assert.equal(wf.jobs.package.permissions["id-token"], undefined);
 
-  // Publish job gets contents: read + id-token: write and deployment environment
+  // Publish job gets contents: read + id-token: write + packages: read and deployment environment
   assert.deepEqual(wf.jobs.publish.permissions, {
     contents: "read",
     "id-token": "write",
+    packages: "read",
   });
   assert.equal(wf.jobs.publish.environment, "${{ inputs.environment }}");
   assert.equal(wf.jobs.publish.needs, "package");
