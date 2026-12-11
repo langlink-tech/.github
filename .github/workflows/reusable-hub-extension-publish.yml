@@ -269,7 +269,7 @@ jobs:
         working-directory: release-hub
         env:
           NODE_AUTH_TOKEN: ${{ github.token }}
-        run: mise exec -- pnpm install --frozen-lockfile
+        run: mise exec -- pnpm install --frozen-lockfile --dev
 
       - name: Dry-run Hub publication contract
         working-directory: release-hub
