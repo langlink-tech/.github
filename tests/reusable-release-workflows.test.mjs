@@ -48,6 +48,6 @@ test("reusable-hub-extension-publish.yml defaults to dry_run: true and validates
   const wf = read(".github/workflows/reusable-hub-extension-publish.yml");
   assert.match(wf, /dry_run:\n[\s\S]*?default:\s*true/);
   assert.match(wf, /--dry-run/);
-  assert.match(wf, /\^\[a-z0-9\]\+\(\?:-/);
+  assert.match(wf, /\^\[a-z0-9\]\+\(-/);
   assert.match(wf, /\^\[0-9a-f\]\{40\}\$/);
 });
