@@ -40,7 +40,7 @@ on:
         type: string
         default: "pnpm typecheck && pnpm test"
       environment:
-        description: GitHub Actions deployment environment holding R2 and cost-policy secrets.
+        description: GitHub Actions deployment environment name used for Infisical OIDC boundClaims and deployment gates.
         required: false
         type: string
         default: "extension-release"
@@ -49,18 +49,35 @@ on:
         required: false
         type: boolean
         default: true
-    secrets:
-      LANGLINK_CI_READ_APP_PRIVATE_KEY:
-        description: Read-only GitHub App private key used to check out internal-release-hub-cloudflare.
+      infisical_identity_id:
+        description: Non-secret Infisical OIDC Machine Identity UUID for this repository or org.
         required: true
-      RELEASE_R2_ACCOUNT_ID:
+        type: string
+      infisical_project_slug:
+        description: Infisical project slug holding CI-read GitHub App and R2 release credentials.
         required: false
-      RELEASE_R2_ACCESS_KEY_ID:
+        type: string
+        default: cicd-release-hub-publish
+      infisical_domain:
+        description: Infisical instance origin URL (without /api).
         required: false
-      RELEASE_R2_SECRET_ACCESS_KEY:
+        type: string
+        default: https://secrets.langlink.tech
+      infisical_env_slug:
+        description: Infisical environment slug to read secrets from.
         required: false
-      RELEASE_COST_POLICY:
+        type: string
+        default: prod
+      infisical_ci_read_secret_path:
+        description: Infisical secret path containing LANGLINK_CI_READ_APP_PRIVATE_KEY.
         required: false
+        type: string
+        default: /ci-cd/shared/github-app-ci-read
+      infisical_r2_secret_path:
+        description: Infisical secret path containing R2 release credentials and optional RELEASE_COST_POLICY.
+        required: false
+        type: string
+        default: /ci-cd/shared/release-r2
 
 permissions:
   contents: read
@@ -70,6 +87,8 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
     outputs:
       version: ${{ steps.verify.outputs.version }}
       zip_name: ${{ steps.verify.outputs.zip_name }}
@@ -90,19 +109,50 @@ jobs:
           package-manager-cache: false
 
       - name: Validate release metadata inputs
+        id: validate
         env:
           PRODUCT_SLUG: ${{ inputs.product_slug }}
           RELEASE_HUB_REF: ${{ inputs.release_hub_ref }}
+          INFISICAL_IDENTITY_ID: ${{ inputs.infisical_identity_id }}
+          INFISICAL_PROJECT_SLUG: ${{ inputs.infisical_project_slug }}
+          INFISICAL_DOMAIN: ${{ inputs.infisical_domain }}
+          INFISICAL_ENV_SLUG: ${{ inputs.infisical_env_slug }}
+          INFISICAL_CI_READ_SECRET_PATH: ${{ inputs.infisical_ci_read_secret_path }}
+          INFISICAL_R2_SECRET_PATH: ${{ inputs.infisical_r2_secret_path }}
         run: |
           set -euo pipefail
           [[ "${PRODUCT_SLUG}" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] || {
-            echo "Invalid product_slug: ${PRODUCT_SLUG}"
+            echo "::error::Invalid product_slug: ${PRODUCT_SLUG}"
             exit 1
           }
           [[ "${RELEASE_HUB_REF}" =~ ^[0-9a-f]{40}$ ]] || {
-            echo "release_hub_ref must be a 40-char lowercase SHA"
+            echo "::error::release_hub_ref must be a 40-char lowercase SHA"
             exit 1
           }
+          [[ "${INFISICAL_IDENTITY_ID}" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] || {
+            echo "::error::infisical_identity_id must be a valid UUID"
+            exit 1
+          }
+          [[ "${INFISICAL_PROJECT_SLUG}" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] || {
+            echo "::error::infisical_project_slug must match ^[a-z0-9]+(-[a-z0-9]+)*$"
+            exit 1
+          }
+          [[ "${INFISICAL_DOMAIN}" =~ ^https://[a-zA-Z0-9.-]+$ ]] || {
+            echo "::error::infisical_domain must be an https:// origin without path or credentials"
+            exit 1
+          }
+          [[ "${INFISICAL_ENV_SLUG}" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] || {
+            echo "::error::infisical_env_slug must match ^[a-z0-9]+(-[a-z0-9]+)*$"
+            exit 1
+          }
+          if [[ "${INFISICAL_CI_READ_SECRET_PATH}" == *..* ]] || ! [[ "${INFISICAL_CI_READ_SECRET_PATH}" =~ ^/[a-zA-Z0-9._-]+(/[a-zA-Z0-9._-]+)*$ ]]; then
+            echo "::error::infisical_ci_read_secret_path must be a safe absolute path without '..'"
+            exit 1
+          fi
+          if [[ "${INFISICAL_R2_SECRET_PATH}" == *..* ]] || ! [[ "${INFISICAL_R2_SECRET_PATH}" =~ ^/[a-zA-Z0-9._-]+(/[a-zA-Z0-9._-]+)*$ ]]; then
+            echo "::error::infisical_r2_secret_path must be a safe absolute path without '..'"
+            exit 1
+          fi
 
       - name: Install dependencies
         env:
@@ -164,21 +214,41 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: ${{ inputs.environment }}
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.package.outputs.artifact_name }}
           path: release
 
+      - name: Fetch CI-read GitHub App private key from Infisical (OIDC)
+        uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
+        with:
+          method: oidc
+          identity-id: ${{ inputs.infisical_identity_id }}
+          oidc-audience: ${{ inputs.infisical_domain }}
+          domain: ${{ inputs.infisical_domain }}
+          project-slug: ${{ inputs.infisical_project_slug }}
+          env-slug: ${{ inputs.infisical_env_slug }}
+          secret-path: ${{ inputs.infisical_ci_read_secret_path }}
+
       - name: Generate release hub read token
         id: release-hub-token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.LANGLINK_CI_READ_CLIENT_ID }}
-          private-key: ${{ secrets.LANGLINK_CI_READ_APP_PRIVATE_KEY }}
+          private-key: ${{ env.LANGLINK_CI_READ_APP_PRIVATE_KEY }}
           owner: langlink-tech
           repositories: internal-release-hub-cloudflare
           permission-contents: read
+
+      - name: Scrub GitHub App private key from workflow environment
+        run: |
+          set -euo pipefail
+          unset LANGLINK_CI_READ_APP_PRIVATE_KEY
+          echo "LANGLINK_CI_READ_APP_PRIVATE_KEY=" >> "${GITHUB_ENV}"
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -206,7 +276,6 @@ jobs:
           PRODUCT_SLUG: ${{ inputs.product_slug }}
           VERSION: ${{ needs.package.outputs.version }}
           ZIP_NAME: ${{ needs.package.outputs.zip_name }}
-          RELEASE_COST_POLICY: ${{ secrets.RELEASE_COST_POLICY }}
         run: |
           set -euo pipefail
           mise exec -- node ./scripts/release-chrome-unpacked.mjs \
@@ -215,6 +284,18 @@ jobs:
             --zip "${GITHUB_WORKSPACE}/release/${ZIP_NAME}" \
             --dry-run
 
+      - name: Fetch R2 release credentials from Infisical (OIDC)
+        if: ${{ !inputs.dry_run }}
+        uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
+        with:
+          method: oidc
+          identity-id: ${{ inputs.infisical_identity_id }}
+          oidc-audience: ${{ inputs.infisical_domain }}
+          domain: ${{ inputs.infisical_domain }}
+          project-slug: ${{ inputs.infisical_project_slug }}
+          env-slug: ${{ inputs.infisical_env_slug }}
+          secret-path: ${{ inputs.infisical_r2_secret_path }}
+
       - name: Publish unpacked extension to Hub
         if: ${{ !inputs.dry_run }}
         working-directory: release-hub
@@ -222,12 +303,13 @@ jobs:
           PRODUCT_SLUG: ${{ inputs.product_slug }}
           VERSION: ${{ needs.package.outputs.version }}
           ZIP_NAME: ${{ needs.package.outputs.zip_name }}
-          RELEASE_R2_ACCOUNT_ID: ${{ secrets.RELEASE_R2_ACCOUNT_ID }}
-          RELEASE_R2_ACCESS_KEY_ID: ${{ secrets.RELEASE_R2_ACCESS_KEY_ID }}
-          RELEASE_R2_SECRET_ACCESS_KEY: ${{ secrets.RELEASE_R2_SECRET_ACCESS_KEY }}
-          RELEASE_COST_POLICY: ${{ secrets.RELEASE_COST_POLICY }}
         run: |
           set -euo pipefail
+          # Infisical/secrets-action exports RELEASE_R2_* and optional RELEASE_COST_POLICY via GITHUB_ENV
+          if [ -z "${RELEASE_R2_ACCOUNT_ID:-}" ] || [ -z "${RELEASE_R2_ACCESS_KEY_ID:-}" ] || [ -z "${RELEASE_R2_SECRET_ACCESS_KEY:-}" ]; then
+            echo "::error::Missing required R2 credentials (RELEASE_R2_ACCOUNT_ID, RELEASE_R2_ACCESS_KEY_ID, RELEASE_R2_SECRET_ACCESS_KEY) from Infisical"
+            exit 1
+          fi
           mise exec -- node ./scripts/release-chrome-unpacked.mjs \
             --product "${PRODUCT_SLUG}" \
             --version "${VERSION}" \
