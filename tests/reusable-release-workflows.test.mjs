@@ -1,6 +1,7 @@
 // Run with: node --test tests/reusable-release-workflows.test.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 
@@ -42,6 +43,69 @@ test("reusable-npm-mcp-publish.yml scopes id-token: write only to publish job", 
   assert.doesNotMatch(header, /id-token:\s*write/);
   assert.match(jobsPart, /publish:\n[\s\S]*permissions:\n\s+id-token:\s*write/);
   assert.match(wf, /npm publish \.\/release\/\*\.tgz --access public --ignore-scripts/);
+});
+
+test("reusable-npm-mcp-publish.yml supports optional advisory catalog repository_dispatch", () => {
+  const wf = read(".github/workflows/reusable-npm-mcp-publish.yml");
+  assert.match(
+    wf,
+    /notify_catalog_repo:\n[\s\S]*?required:\s*false\n[\s\S]*?type:\s*string\n[\s\S]*?default:\s*""/,
+  );
+  assert.match(wf, /secrets:\n\s+CATALOG_DISPATCH_TOKEN:\n[\s\S]*?required:\s*false/);
+  assert.match(wf, /package_name:\s*\$\{\{\s*steps\.verify\.outputs\.package_name\s*\}\}/);
+  assert.ok(wf.includes("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"));
+
+  const publishIdx = wf.indexOf("npm publish ./release/*.tgz --access public --ignore-scripts");
+  const notifyIdx = wf.indexOf("- name: Notify catalog repository (advisory)");
+  assert.ok(publishIdx > 0 && notifyIdx > publishIdx, "advisory notify step must run after npm publish");
+
+  const notifyBlock = wf.slice(notifyIdx);
+  assert.match(notifyBlock, /if:\s*\$\{\{\s*!inputs\.dry_run && inputs\.notify_catalog_repo != ''\s*\}\}/);
+  assert.match(notifyBlock, /continue-on-error:\s*true/);
+  assert.match(notifyBlock, /CATALOG_DISPATCH_TOKEN:\s*\$\{\{\s*secrets\.CATALOG_DISPATCH_TOKEN\s*\}\}/);
+  assert.match(notifyBlock, /https:\/\/registry\.npmjs\.org\/\$\{encodeURIComponent\(pkg\)\}\/latest/);
+  assert.match(notifyBlock, /https:\/\/api\.github\.com\/repos\/\$\{repo\}\/dispatches/);
+  assert.match(notifyBlock, /event_type:\s*"npm-mcp-published"/);
+
+  // Extract and execute the POSIX ERE validation snippet from package job.
+  const validateMatch = wf.match(
+    /- name: Validate optional catalog dispatch target[\s\S]*?run: \|\n([\s\S]*?)\n\n\s+- uses: actions\/checkout/,
+  );
+  assert.ok(validateMatch, "Validate optional catalog dispatch target step not found");
+  const validateScript = validateMatch[1].replace(/^ {10}/gm, "");
+
+  for (const good of ["langlink-tech/ll-agent-key-management", "langlink-tech/.github", "a_1/b-2.3"]) {
+    execFileSync("bash", ["-c", validateScript], {
+      env: { ...process.env, NOTIFY_CATALOG_REPO: good },
+      stdio: "pipe",
+    });
+  }
+  for (const bad of ["not-a-repo", "a/b/c", "../evil", "langlink-tech/repo?x=1", "langlink-tech/bad repo", "org/.."]) {
+    assert.throws(
+      () =>
+        execFileSync("bash", ["-c", validateScript], {
+          env: { ...process.env, NOTIFY_CATALOG_REPO: bad },
+          stdio: "pipe",
+        }),
+      `expected validation to reject ${bad}`,
+    );
+  }
+
+  // Missing token in advisory step must exit 0 cleanly with a notice.
+  const notifyRunMatch = notifyBlock.match(/run: \|\n([\s\S]*)$/);
+  assert.ok(notifyRunMatch, "notify run block not found");
+  const notifyScript = notifyRunMatch[1].replace(/^ {10}/gm, "");
+  const out = execFileSync("bash", ["-c", notifyScript], {
+    env: {
+      ...process.env,
+      NOTIFY_CATALOG_REPO: "langlink-tech/ll-agent-key-management",
+      CATALOG_DISPATCH_TOKEN: "",
+      PACKAGE_NAME: "@langlink/webcat-mcp",
+      PACKAGE_VERSION: "0.2.1",
+    },
+    encoding: "utf8",
+  });
+  assert.match(out, /::notice::CATALOG_DISPATCH_TOKEN is not configured/);
 });
 
 test("reusable-hub-extension-publish.yml defaults to dry_run: true and validates slug + SHA", () => {
