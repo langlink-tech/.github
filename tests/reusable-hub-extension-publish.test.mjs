@@ -50,8 +50,9 @@ test("enforces zero GitHub Secrets, non-secret Infisical inputs, and id-token: w
   assert.deepEqual(wf.jobs.package.permissions, { contents: "read" });
   assert.equal(wf.jobs.package.permissions["id-token"], undefined);
 
-  // Publish job gets contents: read + id-token: write + packages: read and deployment environment
+  // Publish job gets actions: read + contents: read + id-token: write + packages: read and deployment environment
   assert.deepEqual(wf.jobs.publish.permissions, {
+    actions: "read",
     contents: "read",
     "id-token": "write",
     packages: "read",
@@ -114,9 +115,12 @@ test("uses pinned Infisical OIDC actions, scrubs CI-read key before checkout, an
   assert.ok(dryRunIdx < steps.indexOf(r2Step), "dry-run must execute before fetching R2 credentials");
   assert.ok(steps.indexOf(r2Step) < publishIdx, "R2 fetch must execute before publish step");
 
-  // Publish step consumes R2 credentials from GITHUB_ENV (never secrets.* or steps[*].env env.*)
+  // Publish step passes GITHUB_TOKEN and RELEASE_HUB_REF for runner publisher invocation verification
+  // and consumes R2 credentials from GITHUB_ENV (never secrets.* or steps[*].env env.*)
   const publishStep = steps[publishIdx];
   assert.equal(publishStep.if, "${{ !inputs.dry_run }}");
+  assert.equal(publishStep.env.GITHUB_TOKEN, "${{ github.token }}");
+  assert.equal(publishStep.env.RELEASE_HUB_REF, "${{ inputs.release_hub_ref }}");
   assert.match(publishStep.run, /RELEASE_R2_ACCOUNT_ID/);
   assert.match(publishStep.run, /RELEASE_R2_ACCESS_KEY_ID/);
   assert.match(publishStep.run, /RELEASE_R2_SECRET_ACCESS_KEY/);
