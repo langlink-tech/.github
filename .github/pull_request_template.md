@@ -29,6 +29,9 @@
 
 ## Test Plan
 
-<!-- Commands run, manual checks, screenshots, links -->
+<!-- Link the relevant feature card or name the actual user path.
+Record the baseline, commands, nonzero sample count, failures and what persisted after reopening.
+For fixes, include the regression case and a valid control, or state the static gate / No-Test-Reason + runbook. Mark any unverified outcomes.
+Keep CI, release and user-side results separate. Omit sensitive data. -->
 
 -
