@@ -49,6 +49,11 @@ on:
         required: false
         type: number
         default: 20
+      runs-on:
+        description: Runner for every quality job; callers can pin a supported OS or drop-in runner label without forking this workflow.
+        required: false
+        type: string
+        default: ubuntu-latest
       actionlint-enabled:
         description: When true, the actionlint job reports. The binary runs only if .github/workflows changed, or if base/head cannot be compared.
         required: false
@@ -71,7 +76,7 @@ permissions:
 jobs:
   actionlint:
     if: ${{ inputs.actionlint-enabled && !(inputs.actionlint-inline && inputs.lint-command != '') }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runs-on }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -145,7 +150,7 @@ jobs:
           "${RUNNER_TEMP}/actionlint" "${args[@]}"
   lint:
     if: inputs.lint-command != ''
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runs-on }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -235,7 +240,7 @@ jobs:
 
   invariants:
     if: inputs.invariant-command != ''
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runs-on }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -258,7 +263,7 @@ jobs:
 
   tests:
     if: inputs.test-command != ''
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runs-on }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
