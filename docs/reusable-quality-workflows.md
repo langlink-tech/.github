@@ -6,7 +6,7 @@ Four reusable `workflow_call` entrypoints live under `.github/workflows/`:
 - `reusable-secret-scan.yml`
 - `reusable-remote-image-build.yml` (see `docs/reusable-remote-image-build.md`)
 
-Pin callers to a reviewed immutable SHA (see `README.md` for current pins; keep the prior SHA callable for at least 14 days after a new tag, and give any emergency `@main` fallback an expiry date in the `plunet-governance` caller matrix).
+Pin callers to a reviewed immutable SHA (see `README.md` for current pins; keep the prior SHA callable for at least 14 days after a new tag, and give any emergency `@main` fallback an expiry date in the `governance` caller matrix).
 
 ## Node & Python Workflow Notes
 
