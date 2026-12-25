@@ -23,6 +23,11 @@ on:
         required: false
         type: boolean
         default: true
+      check_workflow_cost_hygiene:
+        description: "Enforce CI concurrency, job timeout-minutes, artifact retention-days, and guarded premium (macOS/Windows) runner usage."
+        required: false
+        type: boolean
+        default: true
       timeout_minutes:
         description: "Job timeout in minutes."
         required: false
@@ -148,7 +153,7 @@ jobs:
           PY
 
   workflow-bot-safety:
-    if: ${{ github.event_name == 'pull_request' && inputs.check_workflow_bot_safety }}
+    if: ${{ github.event_name == 'pull_request' && (inputs.check_workflow_bot_safety || inputs.check_workflow_cost_hygiene) }}
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.timeout_minutes }}
     steps:
@@ -157,6 +162,7 @@ jobs:
           persist-credentials: false
 
       - name: Verify workflows tolerate [bot] actors and support deploy recovery
+        if: ${{ inputs.check_workflow_bot_safety }}
         run: |
           python3 - <<'PY'
           import pathlib, re, sys
@@ -214,4 +220,232 @@ jobs:
                   print(f"::error::{err}", file=sys.stderr)
               sys.exit(1)
           print("Workflow [bot]-actor safety and deploy recovery checks passed.")
+          PY
+
+      - name: Verify workflow cost, runner, timeout, and artifact retention hygiene
+        if: ${{ inputs.check_workflow_cost_hygiene }}
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, sys
+
+          wf_dir = pathlib.Path(".github/workflows")
+          if not wf_dir.is_dir():
+              sys.exit(0)
+
+          release_stem_re = re.compile(r"(?:^|[-_])(?:release|publish)(?:[-_]|$)", re.IGNORECASE)
+          job_key_re = re.compile(r"^  ([A-Za-z0-9_-]+):\s*$")
+          step_start_re = re.compile(r"^      -\s+")
+          upload_artifact_re = re.compile(r"^\s*(?:-\s*)?uses:\s*['\"]?actions/upload-artifact@")
+          retention_re = re.compile(r"^\s+retention-days:\s*['\"]?([^'\"#\s]+)")
+          premium_os_re = re.compile(r"\b(?:macos|windows)\b", re.IGNORECASE)
+          non_reusable_events = {
+              "pull_request",
+              "pull_request_target",
+              "push",
+              "schedule",
+              "workflow_run",
+              "workflow_dispatch",
+              "repository_dispatch",
+              "merge_group",
+          }
+
+          def parse_on_section(lines: list[str]) -> tuple[bool, bool, bool]:
+              on_idx = None
+              for i, line in enumerate(lines):
+                  s = line.strip()
+                  if not s or s.startswith("#"):
+                      continue
+                  m = re.match(r"^on:\s*(.*)$", line)
+                  if m:
+                      inline = m.group(1).strip()
+                      if inline:
+                          inline = inline.split("#", 1)[0].strip()
+                          tokens = {t.strip() for t in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", inline)}
+                          has_pr = "pull_request" in tokens
+                          has_branch_push = "push" in tokens
+                          is_reusable_only = "workflow_call" in tokens and not (tokens & non_reusable_events)
+                          return has_pr, has_branch_push, is_reusable_only
+                      on_idx = i
+                      break
+              if on_idx is None:
+                  return False, False, False
+
+              block: list[str] = []
+              for line in lines[on_idx + 1 :]:
+                  if line and not line[0].isspace() and not line.startswith("#"):
+                      break
+                  block.append(line)
+
+              events: dict[str, list[str]] = {}
+              cur_ev: str | None = None
+              for line in block:
+                  stripped = line.strip()
+                  if not stripped or stripped.startswith("#"):
+                      continue
+                  m = re.match(r"^  ([A-Za-z_][A-Za-z0-9_]*):(?:\s*(.*))?$", line)
+                  if m:
+                      cur_ev = m.group(1)
+                      events[cur_ev] = []
+                      rest = (m.group(2) or "").split("#", 1)[0].strip()
+                      if rest:
+                          events[cur_ev].append(rest)
+                  elif cur_ev is not None:
+                      events[cur_ev].append(stripped)
+
+              ev_names = set(events.keys())
+              has_pr = "pull_request" in ev_names
+              is_reusable_only = "workflow_call" in ev_names and not (ev_names & non_reusable_events)
+
+              has_branch_push = False
+              if "push" in events:
+                  push_lines = [l for l in events["push"] if not l.startswith("#")]
+                  if not push_lines:
+                      has_branch_push = True
+                  else:
+                      subkeys = [
+                          m.group(1)
+                          for l in push_lines
+                          for m in [re.match(r"^([A-Za-z_-]+):", l)]
+                          if m
+                      ]
+                      if not subkeys:
+                          has_branch_push = True
+                      elif set(subkeys) <= {"tags", "tags-ignore"}:
+                          has_branch_push = False
+                      else:
+                          has_branch_push = True
+              return has_pr, has_branch_push, is_reusable_only
+
+          def parse_jobs(lines: list[str]) -> list[tuple[str, list[str], list[str]]]:
+              jobs_idx = None
+              for i, line in enumerate(lines):
+                  if re.match(r"^jobs:\s*$", line):
+                      jobs_idx = i
+                      break
+              if jobs_idx is None:
+                  return []
+
+              jobs: list[tuple[str, list[str], list[str]]] = []
+              cur_name: str | None = None
+              cur_lines: list[str] = []
+              cur_header_comments: list[str] = []
+              pending_comments: list[str] = []
+
+              for line in lines[jobs_idx + 1 :]:
+                  if line and not line[0].isspace() and not line.startswith("#"):
+                      break
+                  if line.lstrip().startswith("#"):
+                      pending_comments.append(line)
+                      if cur_name is not None:
+                          cur_lines.append(line)
+                      continue
+                  m = job_key_re.match(line)
+                  if m:
+                      if cur_name is not None:
+                          jobs.append((cur_name, cur_header_comments, cur_lines))
+                      cur_name = m.group(1)
+                      cur_header_comments = pending_comments
+                      cur_lines = []
+                      pending_comments = []
+                      continue
+                  pending_comments = []
+                  if cur_name is not None:
+                      cur_lines.append(line)
+              if cur_name is not None:
+                  jobs.append((cur_name, cur_header_comments, cur_lines))
+              return jobs
+
+          errors: list[str] = []
+          for path in sorted({*wf_dir.glob("*.yml"), *wf_dir.glob("*.yaml")}):
+              raw = path.read_text(encoding="utf-8", errors="replace")
+              lines = raw.splitlines()
+              has_pr, has_branch_push, is_reusable_only = parse_on_section(lines)
+              is_release = bool(release_stem_re.search(path.stem))
+
+              has_concurrency = any(
+                  re.match(r"^concurrency:\s*", l) for l in lines if not l.lstrip().startswith("#")
+              )
+              if has_pr and not is_reusable_only and not has_concurrency:
+                  errors.append(f"ci-missing-concurrency: {path.as_posix()} triggers on pull_request without top-level concurrency")
+
+              for job_name, header_comments, job_lines in parse_jobs(lines):
+                  code_lines = [l for l in job_lines if not l.lstrip().startswith("#")]
+                  job_text_all = "\n".join(header_comments + job_lines)
+                  runs_on_lines = [l for l in code_lines if re.match(r"^    runs-on:\s*", l)]
+                  if not runs_on_lines:
+                      continue
+
+                  has_timeout = any(re.match(r"^    timeout-minutes:\s*", l) for l in code_lines)
+                  if not has_timeout and "cost-guard: allow-no-timeout" not in job_text_all:
+                      errors.append(f"job-missing-timeout: {path.as_posix()} job '{job_name}' missing timeout-minutes")
+
+                  # Check premium runners on non-release branch push
+                  if has_branch_push and not is_release and not is_reusable_only:
+                      is_premium = any(premium_os_re.search(l.split("#", 1)[0]) for l in runs_on_lines)
+                      if not is_premium:
+                          # Also check multiline runs-on list items
+                          in_runs_on = False
+                          for l in code_lines:
+                              if re.match(r"^    runs-on:\s*$", l):
+                                  in_runs_on = True
+                                  continue
+                              if in_runs_on:
+                                  if re.match(r"^      -", l):
+                                      if premium_os_re.search(l.split("#", 1)[0]):
+                                          is_premium = True
+                                          break
+                                  elif l.strip():
+                                      in_runs_on = False
+                      if is_premium:
+                          has_job_if = any(re.match(r"^    if:\s*", l) for l in code_lines)
+                          if not has_job_if and "cost-guard: allow-premium-on-push" not in job_text_all:
+                              errors.append(
+                                  f"premium-runner-on-push: {path.as_posix()} job '{job_name}' uses macOS/Windows runner on branch push without job-level if guard"
+                              )
+
+                  # Check upload-artifact retention-days
+                  steps: list[list[str]] = []
+                  cur_step: list[str] | None = None
+                  in_steps = False
+                  for l in job_lines:
+                      if re.match(r"^    steps:\s*$", l):
+                          in_steps = True
+                          continue
+                      if not in_steps:
+                          continue
+                      if re.match(r"^    [A-Za-z0-9_-]+:", l):
+                          break
+                      if step_start_re.match(l):
+                          if cur_step is not None:
+                              steps.append(cur_step)
+                          cur_step = [l]
+                      elif cur_step is not None:
+                          cur_step.append(l)
+                  if cur_step is not None:
+                      steps.append(cur_step)
+
+                  for idx, step in enumerate(steps, 1):
+                      step_code = [l for l in step if not l.lstrip().startswith("#")]
+                      if not any(upload_artifact_re.match(l) for l in step_code):
+                          continue
+                      ret_val = None
+                      for l in step_code:
+                          m = retention_re.match(l)
+                          if m:
+                              ret_val = m.group(1)
+                              break
+                      if ret_val is None:
+                          errors.append(
+                              f"artifact-missing-retention: {path.as_posix()} job '{job_name}' step #{idx} uses actions/upload-artifact without retention-days"
+                          )
+                      elif ret_val.isdigit() and int(ret_val) > 30:
+                          errors.append(
+                              f"artifact-missing-retention: {path.as_posix()} job '{job_name}' step #{idx} sets retention-days={ret_val} (>30)"
+                          )
+
+          if errors:
+              for err in errors:
+                  print(f"::error::{err}", file=sys.stderr)
+              sys.exit(1)
+          print("Workflow cost, runner, timeout, and artifact retention hygiene checks passed.")
           PY
