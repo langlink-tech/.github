@@ -51,7 +51,13 @@ test("reusable-npm-mcp-publish.yml supports optional advisory catalog repository
     wf,
     /notify_catalog_repo:\n[\s\S]*?required:\s*false\n[\s\S]*?type:\s*string\n[\s\S]*?default:\s*""/,
   );
+  assert.match(
+    wf,
+    /catalog_dispatch_app_id:\n[\s\S]*?required:\s*false\n[\s\S]*?type:\s*string\n[\s\S]*?default:\s*""/,
+  );
   assert.match(wf, /secrets:\n\s+CATALOG_DISPATCH_TOKEN:\n[\s\S]*?required:\s*false/);
+  assert.match(wf, /CATALOG_DISPATCH_APP_PRIVATE_KEY:\n[\s\S]*?required:\s*false/);
+  assert.match(wf, /actions\/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc/);
   assert.match(wf, /package_name:\s*\$\{\{\s*steps\.verify\.outputs\.package_name\s*\}\}/);
   assert.ok(wf.includes("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"));
 
@@ -62,7 +68,10 @@ test("reusable-npm-mcp-publish.yml supports optional advisory catalog repository
   const notifyBlock = wf.slice(notifyIdx);
   assert.match(notifyBlock, /if:\s*\$\{\{\s*!inputs\.dry_run && inputs\.notify_catalog_repo != ''\s*\}\}/);
   assert.match(notifyBlock, /continue-on-error:\s*true/);
-  assert.match(notifyBlock, /CATALOG_DISPATCH_TOKEN:\s*\$\{\{\s*secrets\.CATALOG_DISPATCH_TOKEN\s*\}\}/);
+  assert.match(
+    notifyBlock,
+    /CATALOG_DISPATCH_TOKEN:\s*\$\{\{\s*steps\.catalog-dispatch-token\.outputs\.token \|\| secrets\.CATALOG_DISPATCH_TOKEN\s*\}\}/,
+  );
   assert.match(notifyBlock, /https:\/\/registry\.npmjs\.org\/\$\{encodeURIComponent\(pkg\)\}\/latest/);
   assert.match(notifyBlock, /https:\/\/api\.github\.com\/repos\/\$\{repo\}\/dispatches/);
   assert.match(notifyBlock, /event_type:\s*"npm-mcp-published"/);

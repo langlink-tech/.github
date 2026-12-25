@@ -60,9 +60,17 @@ on:
         required: false
         type: string
         default: ""
+      catalog_dispatch_app_id:
+        description: Optional GitHub App client ID used with CATALOG_DISPATCH_APP_PRIVATE_KEY for repository_dispatch on notify_catalog_repo.
+        required: false
+        type: string
+        default: ""
     secrets:
       CATALOG_DISPATCH_TOKEN:
         description: Optional fine-grained token for repository_dispatch on notify_catalog_repo.
+        required: false
+      CATALOG_DISPATCH_APP_PRIVATE_KEY:
+        description: Optional GitHub App private key for minting a short-lived repository_dispatch token on notify_catalog_repo.
         required: false
 
 permissions:
@@ -192,12 +200,42 @@ jobs:
       - name: Publish verified tarball with npm Trusted Publishing
         run: npm publish ./release/*.tgz --access public --ignore-scripts
 
+      - name: Resolve catalog dispatch App target (advisory)
+        id: catalog-dispatch-app
+        if: ${{ !inputs.dry_run && inputs.notify_catalog_repo != '' }}
+        continue-on-error: true
+        env:
+          NOTIFY_CATALOG_REPO: ${{ inputs.notify_catalog_repo }}
+          CATALOG_DISPATCH_APP_ID: ${{ inputs.catalog_dispatch_app_id }}
+          CATALOG_DISPATCH_APP_PRIVATE_KEY: ${{ secrets.CATALOG_DISPATCH_APP_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${CATALOG_DISPATCH_APP_ID}" && -n "${CATALOG_DISPATCH_APP_PRIVATE_KEY}" ]] && [[ "${NOTIFY_CATALOG_REPO}" != *..* ]] && [[ "${NOTIFY_CATALOG_REPO}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+            echo "owner=${NOTIFY_CATALOG_REPO%%/*}" >> "$GITHUB_OUTPUT"
+            echo "repo=${NOTIFY_CATALOG_REPO#*/}" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Mint catalog dispatch App token (advisory)
+        id: catalog-dispatch-token
+        if: ${{ !inputs.dry_run && inputs.notify_catalog_repo != '' && steps.catalog-dispatch-app.outputs.available == 'true' }}
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ inputs.catalog_dispatch_app_id }}
+          private-key: ${{ secrets.CATALOG_DISPATCH_APP_PRIVATE_KEY }}
+          owner: ${{ steps.catalog-dispatch-app.outputs.owner }}
+          repositories: ${{ steps.catalog-dispatch-app.outputs.repo }}
+          permission-contents: write
+
       - name: Notify catalog repository (advisory)
         if: ${{ !inputs.dry_run && inputs.notify_catalog_repo != '' }}
         continue-on-error: true
         env:
           NOTIFY_CATALOG_REPO: ${{ inputs.notify_catalog_repo }}
-          CATALOG_DISPATCH_TOKEN: ${{ secrets.CATALOG_DISPATCH_TOKEN }}
+          CATALOG_DISPATCH_TOKEN: ${{ steps.catalog-dispatch-token.outputs.token || secrets.CATALOG_DISPATCH_TOKEN }}
           PACKAGE_NAME: ${{ needs.package.outputs.package_name }}
           PACKAGE_VERSION: ${{ needs.package.outputs.version }}
         run: |
