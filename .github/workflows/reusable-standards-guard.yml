@@ -18,6 +18,11 @@ on:
         required: false
         type: boolean
         default: true
+      check_workflow_bot_safety:
+        description: "Verify workflows tolerate [bot] actors and deploy workflows support workflow_dispatch."
+        required: false
+        type: boolean
+        default: true
       timeout_minutes:
         description: "Job timeout in minutes."
         required: false
@@ -140,4 +145,73 @@ jobs:
                       for path in contract_files[:20]:
                           fh.write(f"- `{path}`\n")
                       fh.write("\nConfirm whether docs, contracts, or an ADR under `docs/adr/` should be updated.\n")
+          PY
+
+  workflow-bot-safety:
+    if: ${{ github.event_name == 'pull_request' && inputs.check_workflow_bot_safety }}
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify workflows tolerate [bot] actors and support deploy recovery
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, sys
+
+          wf_dir = pathlib.Path(".github/workflows")
+          if not wf_dir.is_dir():
+              sys.exit(0)
+
+          actor_expr_re = re.compile(r"\$\{\{\s*github\.(?:triggering_)?actor\s*\}\}|\$\{?GITHUB_(?:TRIGGERING_)?ACTOR\}?")
+          actor_assign_re = re.compile(
+              r"""\b(?P<var>(?:GHCR|DOCKER|REGISTRY)_USER(?:NAME)?|ACTOR)\b\s*[:=]\s*["']?(?:\$\{\{\s*github\.(?:triggering_)?actor\s*\}\}|\$\{?GITHUB_(?:TRIGGERING_)?ACTOR\}?)["']?"""
+          )
+          regex_match_re = re.compile(
+              r"""["']?(?P<target>\$\{?(?P<var>[A-Za-z_][A-Za-z0-9_]*)\}?|\$\{\{\s*github\.(?:triggering_)?actor\s*\}\}|\$\{?GITHUB_(?:TRIGGERING_)?ACTOR\}?)["']?\s*=~\s*(?P<quote>["']?)(?P<pattern>\^[^\s;"']+?\$)(?P=quote)"""
+          )
+          ssh_re = re.compile(r"(?<![A-Za-z0-9_.-])ssh(?![A-Za-z0-9_.-])")
+          printf_q_re = re.compile(r"\bprintf\b[^\n;|&]*%q")
+          unsafe_ssh_re = re.compile(
+              r"\$\{\{\s*github\.(?:triggering_)?actor\s*\}\}|\$\{?(?:GITHUB_(?:TRIGGERING_)?ACTOR|(?:GHCR|DOCKER|REGISTRY)_USER(?:NAME)?)\}?"
+          )
+          deploy_stem_re = re.compile(r"(?:^|[-_])(?:deploy|cd|release)(?:[-_]|$)", re.IGNORECASE)
+          errors = []
+
+          for path in sorted({*wf_dir.glob("*.yml"), *wf_dir.glob("*.yaml")}):
+              raw = path.read_text(encoding="utf-8")
+              cleaned = "\n".join(line for line in raw.splitlines() if not line.lstrip().startswith("#"))
+              actor_vars = {m.group("var") for m in actor_assign_re.finditer(cleaned)}
+              for m in regex_match_re.finditer(cleaned):
+                  if actor_expr_re.search(m.group("target")) or m.group("var") in actor_vars:
+                      pat = m.group("pattern")
+                      try:
+                          ok = "[bot]" in pat or r"\[bot\]" in pat or bool(re.compile(pat).fullmatch("langlink-pr-approver[bot]"))
+                      except re.error:
+                          ok = False
+                      if not ok:
+                          errors.append(f"{path}: regex {pat!r} rejects [bot] actors")
+                          break
+              logical = re.sub(r"\\\r?\n\s*", " ", cleaned)
+              for line in logical.splitlines():
+                  if not ssh_re.search(line):
+                      continue
+                  for seg in re.split(r"\s*(?:\|\||&&|\||;)\s*", line.strip()):
+                      if ssh_re.search(seg) and not printf_q_re.search(seg) and unsafe_ssh_re.search(seg):
+                          errors.append(f"{path}: raw ssh interpolation of actor/registry username")
+                          break
+              if (
+                  deploy_stem_re.search(path.stem)
+                  and not re.search(r"^\s*workflow_call\s*:", cleaned, re.M)
+                  and not re.search(r"^\s*workflow_dispatch\s*:|^\s*on\s*:\s*\[[^\]]*\bworkflow_dispatch\b", cleaned, re.M)
+              ):
+                  errors.append(f"{path}: deploy/release workflow missing workflow_dispatch")
+
+          if errors:
+              for err in errors:
+                  print(f"::error::{err}", file=sys.stderr)
+              sys.exit(1)
+          print("Workflow [bot]-actor safety and deploy recovery checks passed.")
           PY
