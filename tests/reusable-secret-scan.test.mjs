@@ -28,14 +28,15 @@ test("reusable-secret-scan declares least privilege, pinned checkout, and artifa
   );
 });
 
-test("reusable-secret-scan defaults to pr-diff mode and binds inputs via env", () => {
+test("reusable-secret-scan defaults to full mode, requires explicit pr-diff opt-in, and fails closed", () => {
   const scanMode = inputBlock(secretScanWf, "scan-mode");
   assert.match(scanMode, /type: string/);
-  assert.match(scanMode, /default: "pr-diff"/);
+  assert.match(scanMode, /default: "full"/);
   assert.match(secretScanWf, /SCAN_MODE: \$\{\{ inputs\.scan-mode \}\}/);
   assert.match(secretScanWf, /BASE_SHA: \$\{\{ github\.event\.pull_request\.base\.sha \}\}/);
   assert.match(secretScanWf, /HEAD_SHA: \$\{\{ github\.event\.pull_request\.head\.sha \}\}/);
   assert.match(secretScanWf, /--log-opts "\$\{BASE_SHA\}\.\.\$\{HEAD_SHA\}"/);
-  assert.match(secretScanWf, /--no-git/);
+  assert.match(secretScanWf, /pr-diff mode requires valid, locally reachable pull_request base\/head SHAs/);
+  assert.doesNotMatch(secretScanWf, /--no-git/);
   assert.match(secretScanWf, /Unsupported scan-mode/);
 });
