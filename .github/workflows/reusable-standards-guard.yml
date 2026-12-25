@@ -382,23 +382,23 @@ jobs:
 
                   # Check premium runners on non-release branch push
                   if has_branch_push and not is_release and not is_reusable_only:
-                      is_premium = any(premium_os_re.search(l.split("#", 1)[0]) for l in runs_on_lines)
-                      if not is_premium:
-                          # Also check multiline runs-on list items
-                          in_runs_on = False
-                          for l in code_lines:
-                              if re.match(r"^    runs-on:\s*(?:#.*)?$", l):
-                                  in_runs_on = True
-                                  continue
-                              if in_runs_on:
-                                  if re.match(r"^      -", l):
-                                      if premium_os_re.search(l.split("#", 1)[0]):
-                                          is_premium = True
-                                          break
-                                  elif l.strip():
-                                      in_runs_on = False
+                      runs_on_values = list(runs_on_lines)
+                      in_runs_on = False
+                      for l in code_lines:
+                          if re.match(r"^    runs-on:\s*(?:#.*)?$", l):
+                              in_runs_on = True
+                              continue
+                          if not in_runs_on:
+                              continue
+                          if re.match(r"^    [A-Za-z0-9_-]+:", l):
+                              in_runs_on = False
+                              continue
+                          if l.strip():
+                              runs_on_values.append(l)
+
+                      is_premium = any(premium_os_re.search(l.split("#", 1)[0]) for l in runs_on_values)
                       if not is_premium and any(
-                          re.search(r"\$\{\{[^}]*\bmatrix\.", l.split("#", 1)[0]) for l in runs_on_lines
+                          re.search(r"\$\{\{[^}]*\bmatrix\.", l.split("#", 1)[0]) for l in runs_on_values
                       ):
                           in_strategy = False
                           for l in code_lines:
