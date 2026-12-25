@@ -47,7 +47,9 @@ jobs:
 
 ## Secret Scan Workflow
 
-`reusable-secret-scan.yml` declares `permissions: contents: read` (callers must grant `contents: read`). Because of that ceiling, `upload-sarif: true` is non-fatal (`continue-on-error`) and rejected by Code Scanning; to publish SARIF, download the `infisical-secret-scan` artifact in a caller job that grants `security-events: write`. Verify artifact existence and SARIF ingestion separately from workflow status.
+`reusable-secret-scan.yml` declares `permissions: contents: read` (callers must grant `contents: read`). Because of that ceiling, `upload-sarif: true` is non-fatal (`continue-on-error`) and rejected by Code Scanning; to publish SARIF, download the `infisical-secret-scan` artifact (retained 7 days) in a caller job that grants `security-events: write`. Verify artifact existence and SARIF ingestion separately from workflow status.
+
+`scan-mode` defaults to `"full"` (full git history). Callers gating pull requests on incremental diffs may explicitly opt into `scan-mode: "pr-diff"`, which scans `BASE_SHA..HEAD_SHA` on `pull_request` (failing closed if base/head SHAs are unavailable) and scans full git history on non-PR events.
 
 ```yaml
 jobs:
