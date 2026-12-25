@@ -1,0 +1,143 @@
+// Run with: node --test tests/reusable-repo-conformance.test.mjs
+// Contract tests for reusable-repo-conformance.yml and workflow-bot-safety in reusable-standards-guard.yml.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const conformanceWf = readFileSync(
+  fileURLToPath(new URL("../.github/workflows/reusable-repo-conformance.yml", import.meta.url)),
+  "utf8",
+);
+const standardsWf = readFileSync(
+  fileURLToPath(new URL("../.github/workflows/reusable-standards-guard.yml", import.meta.url)),
+  "utf8",
+);
+
+function extractPythonFromStep(yaml, stepName) {
+  const marker = `name: ${stepName}`;
+  const idx = yaml.indexOf(marker);
+  assert.ok(idx !== -1, `step '${stepName}' not found`);
+  const rest = yaml.slice(idx);
+  const m = rest.match(/python3 - <<'PY'\n([\s\S]*?)\n          PY/);
+  assert.ok(m, `python heredoc not found for step '${stepName}'`);
+  return m[1]
+    .split("\n")
+    .map((line) => (line.startsWith("          ") ? line.slice(10) : line))
+    .join("\n");
+}
+
+function runPy(code, cwd, env = {}) {
+  return spawnSync("python3", ["-c", code], {
+    cwd,
+    env: { ...process.env, ...env },
+    encoding: "utf8",
+  });
+}
+
+function inputBlock(yaml, name) {
+  const m = yaml.match(new RegExp(`\\n      ${name}:\\n((?:        .*\\n)+)`));
+  assert.ok(m, `input ${name} not found`);
+  return m[1];
+}
+
+function makeTempDir() {
+  return mkdtempSync(path.join(tmpdir(), "reusable-conformance-"));
+}
+
+test("reusable-repo-conformance declares least privilege, pinned checkout, and expected defaults", () => {
+  assert.match(conformanceWf, /^permissions:\n  contents: read$/m);
+  assert.match(
+    conformanceWf,
+    /- uses: actions\/checkout@[0-9a-f]{40}[^\n]*\n\s+with:\n\s+persist-credentials: false/,
+  );
+  assert.match(inputBlock(conformanceWf, "max_agents_lines"), /default: 100/);
+  assert.match(inputBlock(conformanceWf, "require_mise"), /default: true/);
+  assert.match(inputBlock(conformanceWf, "require_fullstack_json"), /default: true/);
+  assert.match(inputBlock(conformanceWf, "require_env_example"), /default: false/);
+  assert.match(inputBlock(conformanceWf, "allow_template_override"), /default: false/);
+});
+
+test("reusable-standards-guard adds check_workflow_bot_safety with pinned checkout", () => {
+  assert.match(inputBlock(standardsWf, "check_workflow_bot_safety"), /type: boolean/);
+  assert.match(inputBlock(standardsWf, "check_workflow_bot_safety"), /default: true/);
+  assert.match(standardsWf, /\n  workflow-bot-safety:\n/);
+  const section = standardsWf.slice(standardsWf.indexOf("  workflow-bot-safety:"));
+  assert.match(
+    section,
+    /- uses: actions\/checkout@[0-9a-f]{40}[^\n]*\n\s+with:\n\s+persist-credentials: false/,
+  );
+});
+
+test("conformance python passes on a compliant fixture repo", () => {
+  const dir = makeTempDir();
+  try {
+    mkdirSync(path.join(dir, ".github/workflows"), { recursive: true });
+    writeFileSync(path.join(dir, ".github/CODEOWNERS"), "* @langlink-tech/maintainers\n");
+    writeFileSync(path.join(dir, "AGENTS.md"), "# repo\nShort index.\n");
+    writeFileSync(path.join(dir, ".mise.toml"), "[tools]\nnode = \"22\"\n");
+    writeFileSync(path.join(dir, ".fullstack.json"), "{}\n");
+    writeFileSync(path.join(dir, ".env.example"), "API_KEY=your-key-here\n");
+    writeFileSync(
+      path.join(dir, ".github/workflows/ci.yml"),
+      "jobs:\n  test:\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n",
+    );
+    const py = extractPythonFromStep(conformanceWf, "Check repository conformance baseline");
+    const res = runPy(py, dir);
+    assert.equal(res.status, 0, res.stderr);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("conformance python rejects missing files, long AGENTS.md, template override, unpinned action, and real token", () => {
+  const dir = makeTempDir();
+  try {
+    mkdirSync(path.join(dir, ".github/workflows"), { recursive: true });
+    mkdirSync(path.join(dir, ".github/ISSUE_TEMPLATE"), { recursive: true });
+    writeFileSync(path.join(dir, ".github/pull_request_template.md"), "# local override\n");
+    writeFileSync(path.join(dir, "AGENTS.md"), Array(105).fill("line").join("\n") + "\n");
+    const fakeGh = "ghp_" + "A".repeat(24);
+    writeFileSync(path.join(dir, ".env.example"), `GITHUB_TOKEN=${fakeGh}\n`);
+    writeFileSync(
+      path.join(dir, ".github/workflows/ci.yml"),
+      "jobs:\n  test:\n    steps:\n      - uses: actions/checkout@v4\n",
+    );
+    const py = extractPythonFromStep(conformanceWf, "Check repository conformance baseline");
+    const res = runPy(py, dir);
+    assert.notEqual(res.status, 0);
+    assert.match(res.stderr, /missing-required-file: \.github\/CODEOWNERS/);
+    assert.match(res.stderr, /missing-required-file: \.mise\.toml/);
+    assert.match(res.stderr, /missing-required-file: \.fullstack\.json/);
+    assert.match(res.stderr, /agents-too-long/);
+    assert.match(res.stderr, /template-override: remove \.github\/pull_request_template\.md/);
+    assert.match(res.stderr, /template-override: remove \.github\/ISSUE_TEMPLATE\//);
+    assert.match(res.stderr, /unpinned-action:/);
+    assert.match(res.stderr, /env-example-secret:/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("workflow-bot-safety python rejects missing workflow_dispatch on deploy workflow", () => {
+  const dir = makeTempDir();
+  try {
+    mkdirSync(path.join(dir, ".github/workflows"), { recursive: true });
+    writeFileSync(
+      path.join(dir, ".github/workflows/deploy-prod.yml"),
+      "name: Deploy\non:\n  push:\n    branches: [main]\njobs: {}\n",
+    );
+    const py = extractPythonFromStep(
+      standardsWf,
+      "Verify workflows tolerate [bot] actors and support deploy recovery",
+    );
+    const res = runPy(py, dir);
+    assert.notEqual(res.status, 0);
+    assert.match(res.stderr, /missing workflow_dispatch/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
