@@ -285,3 +285,140 @@ test("workflow cost hygiene honors explicit cost-guard waiver comment", () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("workflow cost hygiene handles trailing inline comments on structural keys", () => {
+  const dir = makeTempDir();
+  try {
+    mkdirSync(path.join(dir, ".github/workflows"), { recursive: true });
+    writeFileSync(
+      path.join(dir, ".github/workflows/ci.yml"),
+      [
+        "name: CI",
+        "on: # trigger events",
+        "  push:",
+        "    branches: [main]",
+        "  pull_request:",
+        "jobs: # workflow jobs",
+        "  build: # desktop check",
+        "    runs-on: macos-latest",
+        "    steps: # job steps",
+        "      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2",
+        "        with:",
+        "          name: app",
+        "          path: dist/",
+        "",
+      ].join("\n"),
+    );
+    const py = extractPythonFromStep(
+      standardsWf,
+      "Verify workflow cost, runner, timeout, and artifact retention hygiene",
+    );
+    const res = runPy(py, dir);
+    assert.notEqual(res.status, 0);
+    assert.match(res.stderr, /ci-missing-concurrency:/);
+    assert.match(res.stderr, /job-missing-timeout:/);
+    assert.match(res.stderr, /artifact-missing-retention:/);
+    assert.match(res.stderr, /premium-runner-on-push:/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("workflow cost hygiene does not leak job header waiver comments to preceding job", () => {
+  const dir = makeTempDir();
+  try {
+    mkdirSync(path.join(dir, ".github/workflows"), { recursive: true });
+    writeFileSync(
+      path.join(dir, ".github/workflows/ci.yml"),
+      [
+        "name: CI",
+        "on:",
+        "  push:",
+        "    branches: [main]",
+        "jobs:",
+        "  build-macos:",
+        "    runs-on: macos-latest",
+        "    timeout-minutes: 15",
+        "    steps:",
+        "      - run: echo mac",
+        "  # cost-guard: allow-premium-on-push",
+        "  build-windows:",
+        "    runs-on: windows-latest",
+        "    timeout-minutes: 15",
+        "    steps:",
+        "      - run: echo win",
+        "",
+      ].join("\n"),
+    );
+    const py = extractPythonFromStep(
+      standardsWf,
+      "Verify workflow cost, runner, timeout, and artifact retention hygiene",
+    );
+    const res = runPy(py, dir);
+    assert.notEqual(res.status, 0);
+    assert.match(res.stderr, /premium-runner-on-push:.*build-macos/);
+    assert.doesNotMatch(res.stderr, /build-windows/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("workflow cost hygiene detects premium OS entries inside strategy matrix", () => {
+  const badDir = makeTempDir();
+  const okDir = makeTempDir();
+  try {
+    const py = extractPythonFromStep(
+      standardsWf,
+      "Verify workflow cost, runner, timeout, and artifact retention hygiene",
+    );
+    mkdirSync(path.join(badDir, ".github/workflows"), { recursive: true });
+    writeFileSync(
+      path.join(badDir, ".github/workflows/ci.yml"),
+      [
+        "name: CI",
+        "on:",
+        "  push:",
+        "    branches: [main]",
+        "jobs:",
+        "  matrix-build:",
+        "    strategy:",
+        "      matrix:",
+        "        os: [ubuntu-latest, macos-latest]",
+        "    runs-on: ${{ matrix.os }}",
+        "    timeout-minutes: 15",
+        "    steps:",
+        "      - run: echo ok",
+        "",
+      ].join("\n"),
+    );
+    const badRes = runPy(py, badDir);
+    assert.notEqual(badRes.status, 0);
+    assert.match(badRes.stderr, /premium-runner-on-push:.*matrix-build/);
+
+    mkdirSync(path.join(okDir, ".github/workflows"), { recursive: true });
+    writeFileSync(
+      path.join(okDir, ".github/workflows/ci.yml"),
+      [
+        "name: CI",
+        "on:",
+        "  push:",
+        "    branches: [main]",
+        "jobs:",
+        "  matrix-build:",
+        "    strategy:",
+        "      matrix:",
+        "        os: [ubuntu-latest, ubuntu-24.04]",
+        "    runs-on: ${{ matrix.os }}",
+        "    timeout-minutes: 10",
+        "    steps:",
+        "      - run: echo ok",
+        "",
+      ].join("\n"),
+    );
+    const okRes = runPy(py, okDir);
+    assert.equal(okRes.status, 0, okRes.stderr);
+  } finally {
+    rmSync(badDir, { recursive: true, force: true });
+    rmSync(okDir, { recursive: true, force: true });
+  }
+});
