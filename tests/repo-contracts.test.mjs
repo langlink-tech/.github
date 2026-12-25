@@ -243,11 +243,11 @@ test("docs, templates, and workflows never publish @main action examples or brok
     for (const m of content.matchAll(repoPathPattern)) {
       const target = m[1].replace(/\/$/, "");
       if (target.includes("*")) continue;
-      // Cross-repo reference into langlink-tech/plunet-governance
+      // Cross-repo reference into langlink-tech/governance
       const lineStart = content.lastIndexOf("\n", m.index) + 1;
       const lineEnd = content.indexOf("\n", m.index);
       const line = content.slice(lineStart, lineEnd === -1 ? content.length : lineEnd);
-      if (line.includes("plunet-governance")) continue;
+      if (line.includes("governance")) continue;
       const resolved = path.join(root, target);
       assert.ok(existsSync(resolved), `${rel} references missing repo path: ${target}`);
     }
