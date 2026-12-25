@@ -141,3 +141,147 @@ test("workflow-bot-safety python rejects missing workflow_dispatch on deploy wor
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("reusable-standards-guard adds check_workflow_cost_hygiene inside existing workflow-bot-safety job", () => {
+  assert.match(inputBlock(standardsWf, "check_workflow_cost_hygiene"), /type: boolean/);
+  assert.match(inputBlock(standardsWf, "check_workflow_cost_hygiene"), /default: true/);
+  const section = standardsWf.slice(standardsWf.indexOf("  workflow-bot-safety:"));
+  assert.match(section, /Verify workflow cost, runner, timeout, and artifact retention hygiene/);
+  assert.equal((standardsWf.match(/^  [a-z-]+:\n/gm) || []).length, 4);
+});
+
+test("workflow cost hygiene passes compliant CI and tag-only release workflows", () => {
+  const dir = makeTempDir();
+  try {
+    mkdirSync(path.join(dir, ".github/workflows"), { recursive: true });
+    writeFileSync(
+      path.join(dir, ".github/workflows/ci.yml"),
+      [
+        "name: CI",
+        "on:",
+        "  push:",
+        "    branches: [main]",
+        "  pull_request:",
+        "concurrency:",
+        "  group: ci-${{ github.ref }}",
+        "  cancel-in-progress: true",
+        "jobs:",
+        "  test:",
+        "    runs-on: ubuntu-latest",
+        "    timeout-minutes: 10",
+        "    steps:",
+        "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1",
+        "      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2",
+        "        with:",
+        "          name: dist",
+        "          retention-days: 3",
+        "          path: dist/",
+        "  build-macos:",
+        "    if: ${{ github.event_name == 'pull_request' }}",
+        "    runs-on: macos-latest",
+        "    timeout-minutes: 10",
+        "    steps:",
+        "      - run: echo ok",
+        "",
+      ].join("\n"),
+    );
+    writeFileSync(
+      path.join(dir, ".github/workflows/release.yml"),
+      [
+        "name: Release",
+        "on:",
+        "  push:",
+        "    tags: ['v*']",
+        "jobs:",
+        "  build-macos:",
+        "    runs-on: macos-latest",
+        "    timeout-minutes: 20",
+        "    steps:",
+        "      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2",
+        "        with:",
+        "          name: release-macos",
+        "          retention-days: 3",
+        "          path: dist/",
+        "",
+      ].join("\n"),
+    );
+    const py = extractPythonFromStep(
+      standardsWf,
+      "Verify workflow cost, runner, timeout, and artifact retention hygiene",
+    );
+    const res = runPy(py, dir);
+    assert.equal(res.status, 0, res.stderr);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("workflow cost hygiene rejects missing concurrency, timeout, retention-days, and unguarded premium push runner", () => {
+  const dir = makeTempDir();
+  try {
+    mkdirSync(path.join(dir, ".github/workflows"), { recursive: true });
+    writeFileSync(
+      path.join(dir, ".github/workflows/ci.yml"),
+      [
+        "name: CI",
+        "on:",
+        "  push:",
+        "    branches: [main]",
+        "  pull_request:",
+        "jobs:",
+        "  build-macos:",
+        "    runs-on: macos-latest",
+        "    steps:",
+        "      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2",
+        "        with:",
+        "          name: app",
+        "          path: dist/",
+        "",
+      ].join("\n"),
+    );
+    const py = extractPythonFromStep(
+      standardsWf,
+      "Verify workflow cost, runner, timeout, and artifact retention hygiene",
+    );
+    const res = runPy(py, dir);
+    assert.notEqual(res.status, 0);
+    assert.match(res.stderr, /ci-missing-concurrency:/);
+    assert.match(res.stderr, /job-missing-timeout:/);
+    assert.match(res.stderr, /artifact-missing-retention:/);
+    assert.match(res.stderr, /premium-runner-on-push:/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("workflow cost hygiene honors explicit cost-guard waiver comment", () => {
+  const dir = makeTempDir();
+  try {
+    mkdirSync(path.join(dir, ".github/workflows"), { recursive: true });
+    writeFileSync(
+      path.join(dir, ".github/workflows/ci.yml"),
+      [
+        "name: CI",
+        "on:",
+        "  push:",
+        "    branches: [main]",
+        "jobs:",
+        "  # cost-guard: allow-premium-on-push",
+        "  build-windows:",
+        "    runs-on: windows-latest",
+        "    timeout-minutes: 15",
+        "    steps:",
+        "      - run: echo ok",
+        "",
+      ].join("\n"),
+    );
+    const py = extractPythonFromStep(
+      standardsWf,
+      "Verify workflow cost, runner, timeout, and artifact retention hygiene",
+    );
+    const res = runPy(py, dir);
+    assert.equal(res.status, 0, res.stderr);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
