@@ -422,3 +422,92 @@ test("workflow cost hygiene detects premium OS entries inside strategy matrix", 
     rmSync(okDir, { recursive: true, force: true });
   }
 });
+
+test("workflow cost hygiene detects multiline and mapping runs-on matrix expressions", () => {
+  const listBadDir = makeTempDir();
+  const mapBadDir = makeTempDir();
+  const listOkDir = makeTempDir();
+  try {
+    const py = extractPythonFromStep(
+      standardsWf,
+      "Verify workflow cost, runner, timeout, and artifact retention hygiene",
+    );
+    mkdirSync(path.join(listBadDir, ".github/workflows"), { recursive: true });
+    writeFileSync(
+      path.join(listBadDir, ".github/workflows/ci.yml"),
+      [
+        "name: CI",
+        "on:",
+        "  push:",
+        "    branches: [main]",
+        "jobs:",
+        "  list-matrix:",
+        "    strategy:",
+        "      matrix:",
+        "        os: [ubuntu-latest, macos-latest]",
+        "    runs-on:",
+        "      - ${{ matrix.os }}",
+        "    timeout-minutes: 15",
+        "    steps:",
+        "      - run: echo ok",
+        "",
+      ].join("\n"),
+    );
+    const listBadRes = runPy(py, listBadDir);
+    assert.notEqual(listBadRes.status, 0);
+    assert.match(listBadRes.stderr, /premium-runner-on-push:.*list-matrix/);
+
+    mkdirSync(path.join(mapBadDir, ".github/workflows"), { recursive: true });
+    writeFileSync(
+      path.join(mapBadDir, ".github/workflows/ci.yml"),
+      [
+        "name: CI",
+        "on:",
+        "  push:",
+        "    branches: [main]",
+        "jobs:",
+        "  map-matrix:",
+        "    strategy:",
+        "      matrix:",
+        "        os: [ubuntu-latest, windows-latest]",
+        "    runs-on:",
+        "      labels: ${{ matrix.os }}",
+        "    timeout-minutes: 15",
+        "    steps:",
+        "      - run: echo ok",
+        "",
+      ].join("\n"),
+    );
+    const mapBadRes = runPy(py, mapBadDir);
+    assert.notEqual(mapBadRes.status, 0);
+    assert.match(mapBadRes.stderr, /premium-runner-on-push:.*map-matrix/);
+
+    mkdirSync(path.join(listOkDir, ".github/workflows"), { recursive: true });
+    writeFileSync(
+      path.join(listOkDir, ".github/workflows/ci.yml"),
+      [
+        "name: CI",
+        "on:",
+        "  push:",
+        "    branches: [main]",
+        "jobs:",
+        "  list-linux:",
+        "    strategy:",
+        "      matrix:",
+        "        os: [ubuntu-latest, ubuntu-24.04]",
+        "    runs-on:",
+        "      - ${{ matrix.os }}",
+        "    timeout-minutes: 10",
+        "    steps:",
+        "      - run: echo ok",
+        "",
+      ].join("\n"),
+    );
+    const listOkRes = runPy(py, listOkDir);
+    assert.equal(listOkRes.status, 0, listOkRes.stderr);
+  } finally {
+    rmSync(listBadDir, { recursive: true, force: true });
+    rmSync(mapBadDir, { recursive: true, force: true });
+    rmSync(listOkDir, { recursive: true, force: true });
+  }
+});
