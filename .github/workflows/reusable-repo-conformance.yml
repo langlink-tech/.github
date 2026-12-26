@@ -33,13 +33,18 @@ on:
         required: false
         type: number
         default: 5
+      runs_on:
+        description: "Optional explicit runner label override (e.g. ubuntu-latest). When empty, follows org/repo CI_RUNNER_PROVIDER (gcp -> gcp-linux-std on non-fork events, blacksmith -> blacksmith-2vcpu-ubuntu-2404, else ubuntu-latest)."
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
 
 jobs:
   conformance:
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || ((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_RUNNER_PROVIDER == 'gcp' && 'gcp-linux-std' || (vars.CI_RUNNER_PROVIDER == 'blacksmith' && 'blacksmith-2vcpu-ubuntu-2404' || 'ubuntu-latest')) }}
     timeout-minutes: ${{ inputs.timeout_minutes }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

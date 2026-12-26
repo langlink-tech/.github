@@ -69,13 +69,18 @@ on:
         required: false
         type: boolean
         default: false
+      single-job:
+        description: When true, run optional inline actionlint, lint, invariants, and tests in one job with a single dependency install. Incompatible with required child contexts named lint, invariants, or tests.
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   actionlint:
-    if: ${{ inputs.actionlint-enabled && !(inputs.actionlint-inline && inputs.lint-command != '') }}
+    if: ${{ inputs.actionlint-enabled && !(inputs.actionlint-inline && (inputs.single-job || inputs.lint-command != '')) }}
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: 5
     steps:
@@ -139,17 +144,25 @@ jobs:
             exit 0
           fi
           version="1.7.12"
-          archive="actionlint_${version}_linux_amd64.tar.gz"
-          curl -1sSfL "https://github.com/rhysd/actionlint/releases/download/v${version}/${archive}" -o "${RUNNER_TEMP}/${archive}"
-          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  ${RUNNER_TEMP}/${archive}" | sha256sum -c -
-          tar -xzf "${RUNNER_TEMP}/${archive}" -C "${RUNNER_TEMP}" actionlint
+          sha256="8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
           args=(-oneline)
           if [ "${ACTIONLINT_SHELLCHECK}" = "off" ]; then
             args+=(-shellcheck=)
           fi
+          if command -v actionlint >/dev/null 2>&1 \
+            && [[ -f /opt/actionlint/version ]] \
+            && [[ "$(cat /opt/actionlint/version)" == "${version}:${sha256}" ]]; then
+            echo "Reusing pre-baked checksum-verified actionlint ${version}"
+            actionlint "${args[@]}"
+            exit 0
+          fi
+          archive="actionlint_${version}_linux_amd64.tar.gz"
+          curl -1sSfL "https://github.com/rhysd/actionlint/releases/download/v${version}/${archive}" -o "${RUNNER_TEMP}/${archive}"
+          echo "${sha256}  ${RUNNER_TEMP}/${archive}" | sha256sum -c -
+          tar -xzf "${RUNNER_TEMP}/${archive}" -C "${RUNNER_TEMP}" actionlint
           "${RUNNER_TEMP}/actionlint" "${args[@]}"
-  lint:
-    if: inputs.lint-command != ''
+  quality-bundle:
+    if: ${{ inputs.single-job }}
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     steps:
@@ -214,14 +227,143 @@ jobs:
             exit 0
           fi
           version="1.7.12"
-          archive="actionlint_${version}_linux_amd64.tar.gz"
-          curl -1sSfL "https://github.com/rhysd/actionlint/releases/download/v${version}/${archive}" -o "${RUNNER_TEMP}/${archive}"
-          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  ${RUNNER_TEMP}/${archive}" | sha256sum -c -
-          tar -xzf "${RUNNER_TEMP}/${archive}" -C "${RUNNER_TEMP}" actionlint
+          sha256="8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
           args=(-oneline)
           if [ "${ACTIONLINT_SHELLCHECK}" = "off" ]; then
             args+=(-shellcheck=)
           fi
+          if command -v actionlint >/dev/null 2>&1 \
+            && [[ -f /opt/actionlint/version ]] \
+            && [[ "$(cat /opt/actionlint/version)" == "${version}:${sha256}" ]]; then
+            echo "Reusing pre-baked checksum-verified actionlint ${version}"
+            actionlint "${args[@]}"
+            exit 0
+          fi
+          archive="actionlint_${version}_linux_amd64.tar.gz"
+          curl -1sSfL "https://github.com/rhysd/actionlint/releases/download/v${version}/${archive}" -o "${RUNNER_TEMP}/${archive}"
+          echo "${sha256}  ${RUNNER_TEMP}/${archive}" | sha256sum -c -
+          tar -xzf "${RUNNER_TEMP}/${archive}" -C "${RUNNER_TEMP}" actionlint
+          "${RUNNER_TEMP}/actionlint" "${args[@]}"
+
+      - uses: langlink-tech/.github/.github/actions/setup-python-tooling@be4f67a71a9db35ca52748af9205d57f6684522a # pinned composite dependencies
+        with:
+          working-directory: ${{ inputs.working-directory }}
+          python-version: ${{ inputs.python-version }}
+          installer: ${{ inputs.installer }}
+          uv-version: ${{ inputs.uv-version }}
+          cache-dependency-path: ${{ inputs.cache-dependency-path }}
+          install-command: ${{ inputs.install-command }}
+          cache-suffix: quality-bundle
+
+      - name: Run lint command
+        if: ${{ inputs.lint-command != '' }}
+        working-directory: ${{ inputs.working-directory }}
+        run: ${{ inputs.lint-command }}
+
+      - name: Run invariant command
+        if: ${{ inputs.invariant-command != '' }}
+        working-directory: ${{ inputs.working-directory }}
+        run: ${{ inputs.invariant-command }}
+
+      - name: Run test command
+        if: ${{ inputs.test-command != '' }}
+        working-directory: ${{ inputs.working-directory }}
+        run: ${{ inputs.test-command }}
+
+      - name: Pack repository source for downstream checks
+        if: ${{ inputs.upload-source-artifact }}
+        run: git archive --format=tar.gz --output=repo-source.tgz HEAD
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ inputs.upload-source-artifact }}
+        with:
+          name: ${{ inputs.source-artifact-name }}
+          path: repo-source.tgz
+          if-no-files-found: error
+          retention-days: 1
+
+  lint:
+    if: ${{ inputs.lint-command != '' && inputs.single-job != true }}
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Decide whether workflow files changed
+        if: ${{ inputs.actionlint-enabled && inputs.actionlint-inline }}
+        id: workflows
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          GITHUB_SHA_VALUE: ${{ github.sha }}
+          # checkout no longer persists the token; pass it only to this fetch.
+          FETCH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          run=true
+          reason="fail-closed: run actionlint"
+
+          base=""
+          head="${GITHUB_SHA_VALUE:-}"
+          case "${EVENT_NAME}" in
+            pull_request|pull_request_target)
+              base="${PR_BASE_SHA:-}"
+              head="${PR_HEAD_SHA:-$head}"
+              ;;
+            push)
+              base="${PUSH_BEFORE_SHA:-}"
+              ;;
+          esac
+
+          if [[ "${base}" =~ ^[0-9a-f]{40}$ && "${head}" =~ ^[0-9a-f]{40}$ && ! "${base}" =~ ^0+$ ]]; then
+            if git cat-file -e "${base}^{commit}" 2>/dev/null \
+              || git -c "http.${GITHUB_SERVER_URL}/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "${FETCH_TOKEN}" | base64 -w0)" \
+                fetch --no-tags --depth=1 origin "${base}"; then
+              if git cat-file -e "${base}^{commit}" && git cat-file -e "${head}^{commit}"; then
+                if git diff --name-only "${base}" "${head}" | grep -Eq '^\.github/workflows/'; then
+                  reason="workflow files changed between ${base} and ${head}"
+                else
+                  run=false
+                  reason="no .github/workflows changes between ${base} and ${head}"
+                fi
+              fi
+            fi
+          fi
+
+          echo "run=${run}" >> "${GITHUB_OUTPUT}"
+          echo "${reason}"
+
+      - name: Run actionlint
+        if: ${{ inputs.actionlint-enabled && inputs.actionlint-inline && steps.workflows.outputs.run == 'true' }}
+        env:
+          ACTIONLINT_SHELLCHECK: ${{ inputs.actionlint-shellcheck && 'on' || 'off' }}
+        run: |
+          set -euo pipefail
+          if ! compgen -G ".github/workflows/*.yml" > /dev/null && ! compgen -G ".github/workflows/*.yaml" > /dev/null; then
+            echo "No workflow files found; skipping actionlint."
+            exit 0
+          fi
+          version="1.7.12"
+          sha256="8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+          args=(-oneline)
+          if [ "${ACTIONLINT_SHELLCHECK}" = "off" ]; then
+            args+=(-shellcheck=)
+          fi
+          if command -v actionlint >/dev/null 2>&1 \
+            && [[ -f /opt/actionlint/version ]] \
+            && [[ "$(cat /opt/actionlint/version)" == "${version}:${sha256}" ]]; then
+            echo "Reusing pre-baked checksum-verified actionlint ${version}"
+            actionlint "${args[@]}"
+            exit 0
+          fi
+          archive="actionlint_${version}_linux_amd64.tar.gz"
+          curl -1sSfL "https://github.com/rhysd/actionlint/releases/download/v${version}/${archive}" -o "${RUNNER_TEMP}/${archive}"
+          echo "${sha256}  ${RUNNER_TEMP}/${archive}" | sha256sum -c -
+          tar -xzf "${RUNNER_TEMP}/${archive}" -C "${RUNNER_TEMP}" actionlint
           "${RUNNER_TEMP}/actionlint" "${args[@]}"
 
       - uses: langlink-tech/.github/.github/actions/setup-python-tooling@be4f67a71a9db35ca52748af9205d57f6684522a # pinned composite dependencies
@@ -239,7 +381,7 @@ jobs:
         run: ${{ inputs.lint-command }}
 
   invariants:
-    if: inputs.invariant-command != ''
+    if: ${{ inputs.invariant-command != '' && inputs.single-job != true }}
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     steps:
@@ -262,7 +404,7 @@ jobs:
         run: ${{ inputs.invariant-command }}
 
   tests:
-    if: inputs.test-command != ''
+    if: ${{ inputs.test-command != '' && inputs.single-job != true }}
     runs-on: ${{ inputs.runs-on }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     steps:
