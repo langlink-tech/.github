@@ -499,6 +499,7 @@ jobs:
               sys.exit(0)
 
           existing_file_re = re.compile(r"^\s*env_sync_mode\s*:\s*['\"]?existing-file['\"]?(?:\s|$|#)")
+          secrets_inherit_re = re.compile(r"^\s*secrets\s*:\s*['\"]?inherit['\"]?(?:\s|$)")
           forbidden_secrets = (
               "SERVER_HOST",
               "SERVER_USER",
@@ -541,9 +542,9 @@ jobs:
                       if ch == '"':
                           in_double = False
                   else:
-                      if ch == "'":
+                      if ch == "'" and (i == 0 or line[i - 1] in " \t:[,="):
                           in_single = True
-                      elif ch == '"':
+                      elif ch == '"' and (i == 0 or line[i - 1] in " \t:[,="):
                           in_double = True
                       elif ch == "#" and (i == 0 or line[i - 1].isspace()):
                           return line[:i]
@@ -605,6 +606,10 @@ jobs:
                   if existing_file_re.match(code):
                       errors.append(
                           f"secret-hygiene: {path.as_posix()}:{idx} uses deprecated env_sync_mode: existing-file; migrate to infisical-export"
+                      )
+                  if secrets_inherit_re.match(code):
+                      errors.append(
+                          f"secret-hygiene: {path.as_posix()}:{idx} uses secrets: inherit; pass only explicit least-privilege secrets"
                       )
                   for m in secret_ref_re.finditer(code):
                       errors.append(

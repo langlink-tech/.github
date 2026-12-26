@@ -63,12 +63,15 @@ test("secret hygiene check accepts modern Infisical OIDC and infisical-export wo
   assert.equal(res.status, 0, res.stderr);
 });
 
-test("secret hygiene check blocks existing-file, legacy static secrets, and static key minting", () => {
+test("secret hygiene check blocks existing-file, secrets: inherit, legacy static secrets, and static key minting", () => {
   const res = runCheckWithWorkflows({
     "bad.yml": [
       "name: Bad Deploy",
       "on: [push]",
       "jobs:",
+      "  call:",
+      "    uses: langlink-tech/.github/.github/workflows/reusable-tailscale-deploy.yml@main",
+      "    secrets: inherit",
       "  deploy:",
       "    runs-on: ubuntu-latest",
       "    steps:",
@@ -82,10 +85,26 @@ test("secret hygiene check blocks existing-file, legacy static secrets, and stat
     ].join("\n"),
   });
   assert.notEqual(res.status, 0);
+  assert.match(res.stderr, /secrets: inherit/);
   assert.match(res.stderr, /env_sync_mode: existing-file/);
   assert.match(res.stderr, /secrets\.SERVER_HOST/);
   assert.match(res.stderr, /secrets\.CONTRACT_SYNC_TOKEN/);
   assert.match(res.stderr, /forbidden static secret creation command/);
+});
+
+test("secret hygiene check ignores comments after unquoted apostrophes", () => {
+  const res = runCheckWithWorkflows({
+    "apostrophe.yml": [
+      "name: Apostrophe",
+      "on: [push]",
+      "jobs:",
+      "  x:",
+      "    runs-on: ubuntu-latest",
+      "    steps:",
+      "      - run: echo don't panic # legacy secrets.SERVER_HOST removed",
+    ].join("\n"),
+  });
+  assert.equal(res.status, 0, res.stderr);
 });
 
 test("secret hygiene check skips pure workflow_call definitions only", () => {
