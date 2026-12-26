@@ -24,6 +24,10 @@ inputs:
   install-command:
     description: Command used to install dependencies
     required: true
+  use-gcs-cache:
+    description: Prefer same-region GCP GCS cache (langlink-gcs-cache) over GitHub Actions cache when running on GCP runners
+    required: false
+    default: "false"
 
 runs:
   using: composite
@@ -49,7 +53,7 @@ runs:
     - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version: ${{ inputs.node-version }}
-        cache: ${{ inputs.package-manager == 'pnpm' && 'pnpm' || 'npm' }}
+        cache: ${{ inputs.use-gcs-cache == 'true' && '' || (inputs.package-manager == 'pnpm' && 'pnpm' || 'npm') }}
         cache-dependency-path: ${{ inputs.cache-dependency-path }}
 
     - name: Install dependencies
@@ -57,4 +61,25 @@ runs:
       working-directory: ${{ inputs.working-directory }}
       env:
         NODE_AUTH_TOKEN: ${{ github.token }}
-      run: ${{ inputs.install-command }}
+        USE_GCS_CACHE: ${{ inputs.use-gcs-cache }}
+        PACKAGE_MANAGER: ${{ inputs.package-manager }}
+        CACHE_DEP_PATH: ${{ inputs.cache-dependency-path }}
+        INSTALL_CMD: ${{ inputs.install-command }}
+      run: |
+        set -euo pipefail
+        if [[ "${USE_GCS_CACHE}" == "true" && "${PACKAGE_MANAGER}" == "pnpm" ]] && command -v langlink-gcs-cache >/dev/null 2>&1; then
+          export LANGLINK_CI_CACHE_BUCKET="${LANGLINK_CI_CACHE_BUCKET:-langlink-ci-cache-us-central1}"
+          STORE_DIR="$(pnpm store path)"
+          LOCK_HASH="$(sha256sum "${GITHUB_WORKSPACE}/${CACHE_DEP_PATH}" 2>/dev/null | awk '{print substr($1,1,16)}' || echo "default")"
+          CACHE_KEY="pnpm-${GITHUB_REPOSITORY//\//-}-${LOCK_HASH}"
+          GCS_HIT=0
+          if langlink-gcs-cache restore "${CACHE_KEY}" "${STORE_DIR}"; then
+            GCS_HIT=1
+          fi
+          bash -euo pipefail -c "${INSTALL_CMD}"
+          if [[ "${GCS_HIT}" -eq 0 && -d "${STORE_DIR}" ]]; then
+            langlink-gcs-cache save "${CACHE_KEY}" -C "${STORE_DIR}" . || true
+          fi
+        else
+          bash -euo pipefail -c "${INSTALL_CMD}"
+        fi
