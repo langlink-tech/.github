@@ -40,3 +40,14 @@ test("reusable-secret-scan defaults to full mode, requires explicit pr-diff opt-
   assert.doesNotMatch(secretScanWf, /--no-git/);
   assert.match(secretScanWf, /Unsupported scan-mode/);
 });
+
+test("reusable-secret-scan routes via 3-tier CI_RUNNER_PROVIDER with fork-PR guard and pre-baked binary fast-path", () => {
+  const runsOn = inputBlock(secretScanWf, "runs-on");
+  assert.match(runsOn, /type: string/);
+  assert.match(runsOn, /default: ""/);
+  assert.match(
+    secretScanWf,
+    /runs-on: \$\{\{ inputs\.runs-on != '' && inputs\.runs-on \|\| \(\(github\.event_name != 'pull_request' \|\| github\.event\.pull_request\.head\.repo\.full_name == github\.repository\) && vars\.CI_RUNNER_PROVIDER == 'gcp' && 'gcp-linux-std' \|\| \(vars\.CI_RUNNER_PROVIDER == 'blacksmith' && 'blacksmith-2vcpu-ubuntu-2404' \|\| 'ubuntu-latest'\)\) \}\}/,
+  );
+  assert.match(secretScanWf, /\/opt\/infisical-cli\/version/);
+});

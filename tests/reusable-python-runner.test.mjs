@@ -17,7 +17,16 @@ test("reusable Python quality keeps ubuntu-latest as the default runner", () => 
 
 test("every quality job consumes the optional runner input", () => {
   const jobs = workflow.split(/^  [a-z][a-z-]*:\n/m).slice(1);
-  assert.equal(jobs.length, 4);
+  assert.equal(jobs.length, 5);
   for (const job of jobs) assert.match(job, /    runs-on: \$\{\{ inputs\.runs-on \}\}/);
   assert.doesNotMatch(workflow, /^    runs-on: ubuntu-latest$/m);
+});
+
+test("reusable Python quality supports single-job bundle and pre-baked actionlint reuse", () => {
+  const input = workflow.match(/      single-job:\n(?:        .*\n)+/);
+  assert.ok(input);
+  assert.match(input[0], /type: boolean/);
+  assert.match(input[0], /default: false/);
+  assert.match(workflow, /^  quality-bundle:\n    if: \$\{\{ inputs\.single-job \}\}/m);
+  assert.match(workflow, /\/opt\/actionlint\/version/);
 });
