@@ -47,7 +47,7 @@ test("reusable-secret-scan routes via 3-tier CI_RUNNER_PROVIDER with fork-PR gua
   assert.match(runsOn, /default: ""/);
   assert.match(
     secretScanWf,
-    /runs-on: \$\{\{ inputs\.runs-on != '' && inputs\.runs-on \|\| \(\(github\.event_name != 'pull_request' \|\| github\.event\.pull_request\.head\.repo\.full_name == github\.repository\) && vars\.CI_RUNNER_PROVIDER == 'gcp' && 'gcp-linux-std' \|\| \(vars\.CI_RUNNER_PROVIDER == 'blacksmith' && 'blacksmith-2vcpu-ubuntu-2404' \|\| 'ubuntu-latest'\)\) \}\}/,
+    /runs-on: \$\{\{ inputs\.runs-on != '' && inputs\.runs-on \|\| \(\(github\.event_name != 'pull_request' \|\| github\.event\.pull_request\.head\.repo\.full_name == github\.repository\) && \(vars\.CI_RUNNER_PROVIDER == 'gcp' && 'gcp-linux-std' \|\| \(vars\.CI_RUNNER_PROVIDER == 'blacksmith' && 'blacksmith-2vcpu-ubuntu-2404' \|\| 'ubuntu-latest'\)\) \|\| 'ubuntu-latest'\) \}\}/,
   );
   assert.match(secretScanWf, /\/opt\/infisical-cli\/version/);
 });
