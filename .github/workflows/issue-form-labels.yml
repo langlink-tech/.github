@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   apply-form-labels:
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (vars.CI_RUNNER_PROVIDER == 'gcp' && 'gcp-linux-std' || (vars.CI_RUNNER_PROVIDER == 'blacksmith' && 'blacksmith-2vcpu-ubuntu-2404' || 'ubuntu-latest')) || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Map issue form fields to taxonomy labels
