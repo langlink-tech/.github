@@ -35,3 +35,14 @@ For fixes, include the regression case and a valid control, or state the static 
 Keep CI, release and user-side results separate. Omit sensitive data. -->
 
 -
+
+## Pre-Review Triage
+
+<!-- Required for non-micro or long-running changes; write "n/a" for trivial edits.
+- Hardest-to-undo changes (auth, billing, data deletion, migrations, public contracts):
+- Not checked:
+- Decisions & legacy quirks:
+- Suggested human spot-check (1 key check to re-run independently):
+-->
+
+-
