@@ -3,7 +3,7 @@
 // (PR code); actions/checkout must not leave the job token in .git/config for them.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, mkdtempSync, writeFileSync } from "node:fs";
+import { readFileSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -32,10 +32,10 @@ for (const f of FILES) {
   });
 }
 
-function decideScript(f) {
+function decideScripts(f) {
   const wf = read(f);
-  const m = wf.match(/- name: Decide whether workflow files changed\n(?:[ \t]{8,}.*\n|[ \t]*\n)+?[ \t]+run: \|\n((?:[ \t]{10}.*\n|[ \t]*\n)+)/);
-  return m[1].split("\n").map((l) => l.replace(/^ {10}/, "")).join("\n");
+  const matches = [...wf.matchAll(/- name: Decide whether workflow files changed\n(?:[ \t]{8,}.*\n|[ \t]*\n)+?[ \t]+run: \|\n((?:[ \t]{10}.*\n|[ \t]*\n)+)/g)];
+  return matches.map((m) => m[1].split("\n").map((l) => l.replace(/^ {10}/, "")).join("\n"));
 }
 
 const GIT_ENV = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
@@ -58,7 +58,7 @@ for (const f of FILES) {
     git(dir, "clone", "-q", "--depth=1", `file://${origin}`, clone);
     const out = path.join(dir, "out");
     writeFileSync(out, "");
-    const r = spawnSync("bash", ["-c", decideScript(f)], {
+    const r = spawnSync("bash", ["-c", decideScripts(f)[0]], {
       cwd: clone,
       encoding: "utf8",
       env: { ...GIT_ENV, EVENT_NAME: "pull_request", PR_BASE_SHA: base, PR_HEAD_SHA: head, GITHUB_SHA_VALUE: head, GITHUB_OUTPUT: out, GITHUB_SERVER_URL: "https://github.com", FETCH_TOKEN: "dummy", ACTIONLINT_SHELLCHECK: "off" },
@@ -66,5 +66,39 @@ for (const f of FILES) {
     assert.equal(r.status, 0, r.stderr);
     assert.match(readFileSync(out, "utf8"), /run=false/);
     assert.doesNotMatch(git(clone, "config", "--local", "--list"), /extraheader|dummy/);
+  });
+}
+
+for (const f of FILES) {
+  test(`${f}: changed or unreadable ranges always run actionlint`, (t) => {
+    const dir = mkdtempSync(path.join(tmpdir(), "workflow-diff-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const out = path.join(dir, "out");
+    const decisions = decideScripts(f);
+    assert.equal(decisions.length, 3);
+    for (const script of decisions) {
+      for (const diffExit of [0, 1, 128]) {
+        const command = `
+          git() {
+            case "$1" in
+              cat-file) return 0 ;;
+              diff)
+                [[ "$2" == "--quiet" && "\${!#}" == ".github/workflows/" ]] || exit 98
+                return ${diffExit} ;;
+              *) exit 97 ;;
+            esac
+          }
+          ${script}
+        `;
+        writeFileSync(out, "");
+        const r = spawnSync("bash", ["-c", command], {
+          cwd: dir, encoding: "utf8",
+          env: { ...GIT_ENV, EVENT_NAME: "push", PUSH_BEFORE_SHA: "1".repeat(40),
+            GITHUB_SHA_VALUE: "2".repeat(40), GITHUB_OUTPUT: out },
+        });
+        assert.equal(r.status, 0, r.stderr);
+        assert.equal(readFileSync(out, "utf8").trim(), `run=${diffExit !== 0}`);
+      }
+    }
   });
 }

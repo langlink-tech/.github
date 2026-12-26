@@ -151,11 +151,12 @@ jobs:
               || git -c "http.${GITHUB_SERVER_URL}/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "${FETCH_TOKEN}" | base64 -w0)" \
                 fetch --no-tags --depth=1 origin "${base}"; then
               if git cat-file -e "${base}^{commit}" && git cat-file -e "${head}^{commit}"; then
-                if git diff --name-only "${base}" "${head}" | grep -Eq '^\.github/workflows/'; then
-                  reason="workflow files changed between ${base} and ${head}"
-                else
+                # Only a successful no-difference result can skip validation.
+                if git diff --quiet --no-ext-diff --no-renames "${base}" "${head}" -- .github/workflows/; then
                   run=false
                   reason="no .github/workflows changes between ${base} and ${head}"
+                else
+                  reason="workflow changes or unavailable diff between ${base} and ${head}"
                 fi
               fi
             fi
@@ -237,11 +238,12 @@ jobs:
               || git -c "http.${GITHUB_SERVER_URL}/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "${FETCH_TOKEN}" | base64 -w0)" \
                 fetch --no-tags --depth=1 origin "${base}"; then
               if git cat-file -e "${base}^{commit}" && git cat-file -e "${head}^{commit}"; then
-                if git diff --name-only "${base}" "${head}" | grep -Eq '^\.github/workflows/'; then
-                  reason="workflow files changed between ${base} and ${head}"
-                else
+                # Only a successful no-difference result can skip validation.
+                if git diff --quiet --no-ext-diff --no-renames "${base}" "${head}" -- .github/workflows/; then
                   run=false
                   reason="no .github/workflows changes between ${base} and ${head}"
+                else
+                  reason="workflow changes or unavailable diff between ${base} and ${head}"
                 fi
               fi
             fi
@@ -362,11 +364,12 @@ jobs:
               || git -c "http.${GITHUB_SERVER_URL}/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "${FETCH_TOKEN}" | base64 -w0)" \
                 fetch --no-tags --depth=1 origin "${base}"; then
               if git cat-file -e "${base}^{commit}" && git cat-file -e "${head}^{commit}"; then
-                if git diff --name-only "${base}" "${head}" | grep -Eq '^\.github/workflows/'; then
-                  reason="workflow files changed between ${base} and ${head}"
-                else
+                # Only a successful no-difference result can skip validation.
+                if git diff --quiet --no-ext-diff --no-renames "${base}" "${head}" -- .github/workflows/; then
                   run=false
                   reason="no .github/workflows changes between ${base} and ${head}"
+                else
+                  reason="workflow changes or unavailable diff between ${base} and ${head}"
                 fi
               fi
             fi

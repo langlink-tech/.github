@@ -410,7 +410,7 @@ jobs:
 
           # Wait for Tailscale node to come online
           for _ in $(seq 1 30); do
-            if tailscale status --json | jq -r '.Self.Online' | grep -q true; then
+            if tailscale status --json | jq -e '.Self.Online == true' >/dev/null; then
               break
             fi
             sleep 2
