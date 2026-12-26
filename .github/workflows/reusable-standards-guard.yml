@@ -28,6 +28,11 @@ on:
         required: false
         type: boolean
         default: true
+      check_workflow_secret_hygiene:
+        description: "Block regressive manual-secret patterns (env_sync_mode: existing-file, legacy static deploy/PAT GitHub secrets, and static key creation commands in workflows)."
+        required: false
+        type: boolean
+        default: true
       timeout_minutes:
         description: "Job timeout in minutes."
         required: false
@@ -170,7 +175,7 @@ jobs:
           PY
 
   workflow-bot-safety:
-    if: ${{ github.event_name == 'pull_request' && (inputs.check_workflow_bot_safety || inputs.check_workflow_cost_hygiene) }}
+    if: ${{ github.event_name == 'pull_request' && (inputs.check_workflow_bot_safety || inputs.check_workflow_cost_hygiene || inputs.check_workflow_secret_hygiene) }}
     runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || ((github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (vars.CI_RUNNER_PROVIDER == 'gcp' && 'gcp-linux-std' || (vars.CI_RUNNER_PROVIDER == 'blacksmith' && 'blacksmith-2vcpu-ubuntu-2404' || 'ubuntu-latest')) || 'ubuntu-latest') }}
     timeout-minutes: ${{ inputs.timeout_minutes }}
     steps:
@@ -481,4 +486,72 @@ jobs:
                   print(f"::error::{err}", file=sys.stderr)
               sys.exit(1)
           print("Workflow cost, runner, timeout, and artifact retention hygiene checks passed.")
+          PY
+
+      - name: Verify workflow secret hygiene (no manual-secret regression)
+        if: ${{ inputs.check_workflow_secret_hygiene }}
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, sys
+
+          wf_dir = pathlib.Path(".github/workflows")
+          if not wf_dir.is_dir():
+              sys.exit(0)
+
+          existing_file_re = re.compile(r"^\s*env_sync_mode\s*:\s*['\"]?existing-file['\"]?(?:\s|$|#)")
+          forbidden_secrets = (
+              "SERVER_HOST",
+              "SERVER_USER",
+              "SERVER_HOST_KEY",
+              "TAILSCALE_OAUTH_CLIENT_ID",
+              "TAILSCALE_OAUTH_SECRET",
+              "TAILSCALE_API_KEY",
+              "TAILSCALE_AUTHKEY",
+              "CONTRACT_SYNC_TOKEN",
+              "CATALOG_DISPATCH_TOKEN",
+              "GOVERNANCE_SYNC_TRIGGER_TOKEN",
+              "CODEX_GITHUB_PERSONAL_ACCESS_TOKEN",
+              "GITHUB_PAT_TOKEN",
+          )
+          secret_ref_re = re.compile(
+              r"\bsecrets\.(" + "|".join(forbidden_secrets) + r")\b"
+          )
+          mint_cmd_re = re.compile(
+              r"\bgh\s+secret\s+set\b|\bgcloud\s+iam\s+service-accounts\s+keys\s+create\b"
+          )
+          errors: list[str] = []
+
+          for path in sorted({*wf_dir.glob("*.yml"), *wf_dir.glob("*.yaml")}):
+              raw = path.read_text(encoding="utf-8")
+              lines = raw.splitlines()
+              code_lines = [l for l in lines if not l.lstrip().startswith("#")]
+              cleaned = "\n".join(code_lines)
+              # Skip reusable workflow definitions themselves (e.g. reusable-tailscale-deploy.yml)
+              if re.search(r"^\s*workflow_call\s*:", cleaned, re.M):
+                  continue
+              for idx, line in enumerate(lines, 1):
+                  stripped = line.lstrip()
+                  if stripped.startswith("#"):
+                      continue
+                  if "secret-hygiene: allow-legacy" in line:
+                      continue
+                  code = line.split("#", 1)[0]
+                  if existing_file_re.match(code):
+                      errors.append(
+                          f"secret-hygiene: {path.as_posix()}:{idx} uses deprecated env_sync_mode: existing-file; migrate to infisical-export"
+                      )
+                  for m in secret_ref_re.finditer(code):
+                      errors.append(
+                          f"secret-hygiene: {path.as_posix()}:{idx} references legacy static secret secrets.{m.group(1)}; use Infisical OIDC, Tailscale Native OIDC, or GitHub App"
+                      )
+                  if mint_cmd_re.search(code):
+                      errors.append(
+                          f"secret-hygiene: {path.as_posix()}:{idx} invokes forbidden static secret creation command in CI"
+                      )
+
+          if errors:
+              for err in errors:
+                  print(f"::error::{err}", file=sys.stderr)
+              sys.exit(1)
+          print("Workflow secret hygiene checks passed.")
           PY
