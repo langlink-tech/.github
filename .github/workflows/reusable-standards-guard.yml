@@ -521,21 +521,87 @@ jobs:
           )
           errors: list[str] = []
 
+          def strip_yaml_comment(line: str) -> str:
+              in_single = False
+              in_double = False
+              i = 0
+              n = len(line)
+              while i < n:
+                  ch = line[i]
+                  if in_single:
+                      if ch == "'":
+                          if i + 1 < n and line[i + 1] == "'":
+                              i += 2
+                              continue
+                          in_single = False
+                  elif in_double:
+                      if ch == "\\":
+                          i += 2
+                          continue
+                      if ch == '"':
+                          in_double = False
+                  else:
+                      if ch == "'":
+                          in_single = True
+                      elif ch == '"':
+                          in_double = True
+                      elif ch == "#" and (i == 0 or line[i - 1].isspace()):
+                          return line[:i]
+                  i += 1
+              return line
+
+          def is_pure_workflow_call(lines: list[str]) -> bool:
+              triggers: set[str] = set()
+              in_on = False
+              on_child_indent: int | None = None
+              for raw_line in lines:
+                  code = strip_yaml_comment(raw_line).rstrip()
+                  if not code.strip():
+                      continue
+                  indent = len(code) - len(code.lstrip(" "))
+                  if in_on:
+                      if indent == 0:
+                          break
+                      if on_child_indent is None:
+                          on_child_indent = indent
+                      if indent == on_child_indent:
+                          item = code.strip()
+                          if item.startswith("-"):
+                              val = item[1:].strip().strip("'\"")
+                              if val:
+                                  triggers.add(val)
+                          elif ":" in item:
+                              key = item.split(":", 1)[0].strip().strip("'\"")
+                              if key:
+                                  triggers.add(key)
+                      continue
+                  if indent == 0:
+                      m_on = re.match(r"^(?:on|['\"]on['\"])\s*:\s*(.*)$", code)
+                      if m_on:
+                          rest = m_on.group(1).strip()
+                          if not rest:
+                              in_on = True
+                          elif rest.startswith("[") and rest.endswith("]"):
+                              for part in rest[1:-1].split(","):
+                                  val = part.strip().strip("'\"")
+                                  if val:
+                                      triggers.add(val)
+                              break
+                          else:
+                              triggers.add(rest.strip("'\""))
+                              break
+              return triggers == {"workflow_call"}
+
           for path in sorted({*wf_dir.glob("*.yml"), *wf_dir.glob("*.yaml")}):
               raw = path.read_text(encoding="utf-8")
               lines = raw.splitlines()
-              code_lines = [l for l in lines if not l.lstrip().startswith("#")]
-              cleaned = "\n".join(code_lines)
-              # Skip reusable workflow definitions themselves (e.g. reusable-tailscale-deploy.yml)
-              if re.search(r"^\s*workflow_call\s*:", cleaned, re.M):
+              # Skip pure reusable workflow definitions (top-level on: workflow_call only)
+              if is_pure_workflow_call(lines):
                   continue
               for idx, line in enumerate(lines, 1):
-                  stripped = line.lstrip()
-                  if stripped.startswith("#"):
+                  code = strip_yaml_comment(line)
+                  if not code.strip():
                       continue
-                  if "secret-hygiene: allow-legacy" in line:
-                      continue
-                  code = line.split("#", 1)[0]
                   if existing_file_re.match(code):
                       errors.append(
                           f"secret-hygiene: {path.as_posix()}:{idx} uses deprecated env_sync_mode: existing-file; migrate to infisical-export"

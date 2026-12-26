@@ -88,27 +88,60 @@ test("secret hygiene check blocks existing-file, legacy static secrets, and stat
   assert.match(res.stderr, /forbidden static secret creation command/);
 });
 
-test("secret hygiene check skips workflow_call definitions and honors explicit allow-legacy comment", () => {
+test("secret hygiene check skips pure workflow_call definitions only", () => {
   const res = runCheckWithWorkflows({
     "reusable.yml": [
       "name: Reusable",
       "on:",
       "  workflow_call:",
+      "    inputs:",
+      "      env_sync_mode:",
+      "        type: string",
       "jobs:",
       "  x:",
       "    runs-on: ubuntu-latest",
       "    steps:",
       "      - run: echo ${{ secrets.SERVER_HOST }}",
     ].join("\n"),
-    "legacy.yml": [
-      "name: Legacy",
-      "on: [workflow_dispatch]",
+    "reusable-inline.yml": [
+      "name: Reusable Inline",
+      "on: [workflow_call]",
+      "jobs:",
+      "  x:",
+      "    runs-on: ubuntu-latest",
+      "    steps:",
+      "      - run: echo ${{ secrets.SERVER_HOST }}",
+    ].join("\n"),
+  });
+  assert.equal(res.status, 0, res.stderr);
+});
+
+test("secret hygiene check cannot be bypassed by inline comments, mixed triggers, or quoted hashes", () => {
+  const res = runCheckWithWorkflows({
+    "mixed.yml": [
+      "name: Mixed Trigger",
+      "on:",
+      "  workflow_call:",
+      "  push:",
       "jobs:",
       "  x:",
       "    runs-on: ubuntu-latest",
       "    steps:",
       "      - run: echo ${{ secrets.SERVER_HOST }} # secret-hygiene: allow-legacy",
     ].join("\n"),
+    "quoted-hash.yml": [
+      "name: Quoted Hash",
+      "on: [workflow_dispatch]",
+      "jobs:",
+      "  x:",
+      "    runs-on: ubuntu-latest",
+      "    steps:",
+      '      - run: echo "#"; gh secret set FOO --body bar',
+      "      - run: echo '#'; echo ${{ secrets.TAILSCALE_AUTHKEY }}",
+    ].join("\n"),
   });
-  assert.equal(res.status, 0, res.stderr);
+  assert.notEqual(res.status, 0);
+  assert.match(res.stderr, /mixed\.yml:9.*secrets\.SERVER_HOST/);
+  assert.match(res.stderr, /quoted-hash\.yml:7.*forbidden static secret creation command/);
+  assert.match(res.stderr, /quoted-hash\.yml:8.*secrets\.TAILSCALE_AUTHKEY/);
 });
