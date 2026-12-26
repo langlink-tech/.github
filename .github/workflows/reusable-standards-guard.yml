@@ -116,6 +116,12 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
+          # A squash may remove the source branch before a merged PR edit runs.
+          # Keep normal merge-tree checkout for open PRs and all other events.
+          ref: >-
+            ${{ github.event_name == 'pull_request' && github.event.pull_request.merged &&
+                github.event.pull_request.head.repo.full_name == github.repository &&
+                format('refs/pull/{0}/head', github.event.pull_request.number) || '' }}
 
       - name: Remind on contract changes without docs or ADR updates
         env:
@@ -125,11 +131,16 @@ jobs:
           python3 - <<'PY'
           import os, re, subprocess
 
+          # A blobless checkout has no credentials for rename similarity fetches.
+          # Keep both paths and never count a deleted document as a docs update.
           diff = subprocess.check_output(
-              ["git", "diff", "--name-only", f"{os.environ['BASE_SHA']}...{os.environ['HEAD_SHA']}"],
+              ["git", "diff", "--no-renames", "--name-status", "-z", f"{os.environ['BASE_SHA']}...{os.environ['HEAD_SHA']}"],
               text=True,
           )
-          changed = [line.strip() for line in diff.splitlines() if line.strip()]
+          fields = diff.rstrip("\0").split("\0") if diff else []
+          if len(fields) % 2:
+              raise ValueError("Incomplete git name-status output")
+          changed = list(zip(fields[::2], fields[1::2]))
           contract_re = re.compile(
               r"(?:^|/)(?:openapi|swagger|schemas?|migrations?|alembic|prisma|drizzle|api|routes|contracts?)(?:/|\.)"
               r"|^\.env\.example$|schema\.(?:sql|prisma|json|toml)$",
@@ -140,8 +151,8 @@ jobs:
               re.IGNORECASE,
           )
 
-          contract_files = [f for f in changed if contract_re.search(f)]
-          doc_files = [f for f in changed if doc_re.search(f)]
+          contract_files = [f for _, f in changed if contract_re.search(f)]
+          doc_files = [f for status, f in changed if status != "D" and doc_re.search(f)]
 
           if contract_files and not doc_files:
               print(
