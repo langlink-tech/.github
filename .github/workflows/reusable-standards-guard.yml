@@ -39,7 +39,7 @@ on:
         type: number
         default: 5
       runs_on:
-        description: "Optional explicit runner label override (e.g. ubuntu-latest). When empty, follows org/repo CI_RUNNER_PROVIDER (gcp -> gcp-linux-std on non-fork events, blacksmith -> blacksmith-2vcpu-ubuntu-2404, else ubuntu-latest)."
+        description: "Optional explicit runner label override (e.g. ubuntu-latest). When empty, defaults to ubuntu-slim unless org/repo CI_GUARD_RUNNER_PROVIDER selects ubuntu-latest, gcp (gcp-linux-std on private non-fork events), or blacksmith (blacksmith-2vcpu-ubuntu-2404 on private non-fork events)."
         required: false
         type: string
         default: ""
@@ -50,7 +50,7 @@ permissions:
 jobs:
   tag-format:
     if: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
-    runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (vars.CI_RUNNER_PROVIDER == 'gcp' && 'gcp-linux-std' || (vars.CI_RUNNER_PROVIDER == 'blacksmith' && 'blacksmith-2vcpu-ubuntu-2404' || 'ubuntu-latest')) || 'ubuntu-latest') }}
+    runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.CI_GUARD_RUNNER_PROVIDER == 'ubuntu-latest' && 'ubuntu-latest' || (vars.CI_GUARD_RUNNER_PROVIDER == 'gcp' && github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'gcp-linux-std' || (vars.CI_GUARD_RUNNER_PROVIDER == 'blacksmith' && github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'blacksmith-2vcpu-ubuntu-2404' || 'ubuntu-slim'))) }}
     timeout-minutes: ${{ inputs.timeout_minutes }}
     steps:
       - name: Validate pushed tag format
@@ -86,7 +86,7 @@ jobs:
 
   pr-title:
     if: ${{ github.event_name == 'pull_request' && inputs.enforce_pr_title }}
-    runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (vars.CI_RUNNER_PROVIDER == 'gcp' && 'gcp-linux-std' || (vars.CI_RUNNER_PROVIDER == 'blacksmith' && 'blacksmith-2vcpu-ubuntu-2404' || 'ubuntu-latest')) || 'ubuntu-latest') }}
+    runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.CI_GUARD_RUNNER_PROVIDER == 'ubuntu-latest' && 'ubuntu-latest' || (vars.CI_GUARD_RUNNER_PROVIDER == 'gcp' && github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'gcp-linux-std' || (vars.CI_GUARD_RUNNER_PROVIDER == 'blacksmith' && github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'blacksmith-2vcpu-ubuntu-2404' || 'ubuntu-slim'))) }}
     timeout-minutes: ${{ inputs.timeout_minutes }}
     steps:
       - name: Validate Conventional Commits PR title
@@ -113,7 +113,7 @@ jobs:
 
   contract-change-reminder:
     if: ${{ github.event_name == 'pull_request' && inputs.check_contract_docs }}
-    runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (vars.CI_RUNNER_PROVIDER == 'gcp' && 'gcp-linux-std' || (vars.CI_RUNNER_PROVIDER == 'blacksmith' && 'blacksmith-2vcpu-ubuntu-2404' || 'ubuntu-latest')) || 'ubuntu-latest') }}
+    runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.CI_GUARD_RUNNER_PROVIDER == 'ubuntu-latest' && 'ubuntu-latest' || (vars.CI_GUARD_RUNNER_PROVIDER == 'gcp' && github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'gcp-linux-std' || (vars.CI_GUARD_RUNNER_PROVIDER == 'blacksmith' && github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'blacksmith-2vcpu-ubuntu-2404' || 'ubuntu-slim'))) }}
     timeout-minutes: ${{ inputs.timeout_minutes }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -176,7 +176,7 @@ jobs:
 
   workflow-bot-safety:
     if: ${{ github.event_name == 'pull_request' && (inputs.check_workflow_bot_safety || inputs.check_workflow_cost_hygiene || inputs.check_workflow_secret_hygiene) }}
-    runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (vars.CI_RUNNER_PROVIDER == 'gcp' && 'gcp-linux-std' || (vars.CI_RUNNER_PROVIDER == 'blacksmith' && 'blacksmith-2vcpu-ubuntu-2404' || 'ubuntu-latest')) || 'ubuntu-latest') }}
+    runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.CI_GUARD_RUNNER_PROVIDER == 'ubuntu-latest' && 'ubuntu-latest' || (vars.CI_GUARD_RUNNER_PROVIDER == 'gcp' && github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'gcp-linux-std' || (vars.CI_GUARD_RUNNER_PROVIDER == 'blacksmith' && github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'blacksmith-2vcpu-ubuntu-2404' || 'ubuntu-slim'))) }}
     timeout-minutes: ${{ inputs.timeout_minutes }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

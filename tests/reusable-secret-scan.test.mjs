@@ -41,13 +41,13 @@ test("reusable-secret-scan defaults to full mode, requires explicit pr-diff opt-
   assert.match(secretScanWf, /Unsupported scan-mode/);
 });
 
-test("reusable-secret-scan routes via 3-tier CI_RUNNER_PROVIDER with public-repo & fork-PR guards and pre-baked binary fast-path", () => {
+test("reusable-secret-scan defaults to ubuntu-slim with explicit runs-on and CI_GUARD_RUNNER_PROVIDER overrides and pre-baked binary fast-path", () => {
   const runsOn = inputBlock(secretScanWf, "runs-on");
   assert.match(runsOn, /type: string/);
   assert.match(runsOn, /default: ""/);
   assert.match(
     secretScanWf,
-    /runs-on: \$\{\{ inputs\.runs-on != '' && inputs\.runs-on \|\| \(github\.event\.repository\.private == true && \(github\.event_name != 'pull_request' \|\| github\.event\.pull_request\.head\.repo\.full_name == github\.repository\) && \(vars\.CI_RUNNER_PROVIDER == 'gcp' && 'gcp-linux-std' \|\| \(vars\.CI_RUNNER_PROVIDER == 'blacksmith' && 'blacksmith-2vcpu-ubuntu-2404' \|\| 'ubuntu-latest'\)\) \|\| 'ubuntu-latest'\) \}\}/,
+    /runs-on: \$\{\{ inputs\.runs-on != '' && inputs\.runs-on \|\| \(vars\.CI_GUARD_RUNNER_PROVIDER == 'ubuntu-latest' && 'ubuntu-latest' \|\| \(vars\.CI_GUARD_RUNNER_PROVIDER == 'gcp' && github\.event\.repository\.private == true && \(github\.event_name != 'pull_request' \|\| github\.event\.pull_request\.head\.repo\.full_name == github\.repository\) && 'gcp-linux-std' \|\| \(vars\.CI_GUARD_RUNNER_PROVIDER == 'blacksmith' && github\.event\.repository\.private == true && \(github\.event_name != 'pull_request' \|\| github\.event\.pull_request\.head\.repo\.full_name == github\.repository\) && 'blacksmith-2vcpu-ubuntu-2404' \|\| 'ubuntu-slim'\)\)\) \}\}/,
   );
   assert.match(secretScanWf, /\/opt\/infisical-cli\/version/);
 });
