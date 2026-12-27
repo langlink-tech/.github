@@ -301,6 +301,8 @@ jobs:
               sys.exit(0)
 
           release_stem_re = re.compile(r"(?:^|[-_])(?:release|publish)(?:[-_]|$)", re.IGNORECASE)
+          deploy_lock_stem_re = re.compile(r"(?:^|[-_])(?:deploy|cd|publish|release)(?:[-_]|$)", re.IGNORECASE)
+          tailscale_deploy_re = re.compile(r"reusable-tailscale-deploy\.yml@")
           job_key_re = re.compile(r"^  ([A-Za-z0-9_-]+):\s*(?:#.*)?$")
           step_start_re = re.compile(r"^      -\s+")
           upload_artifact_re = re.compile(r"^\s*(?:-\s*)?uses:\s*['\"]?actions/upload-artifact@")
@@ -436,6 +438,14 @@ jobs:
               )
               if has_pr and not is_reusable_only and not has_concurrency:
                   errors.append(f"ci-missing-concurrency: {path.as_posix()} triggers on pull_request without top-level concurrency")
+              if (
+                  deploy_lock_stem_re.search(path.stem)
+                  and not is_reusable_only
+                  and not has_concurrency
+                  and not tailscale_deploy_re.search(raw)
+                  and "cost-guard: allow-missing-concurrency" not in raw
+              ):
+                  errors.append(f"deploy-missing-concurrency: {path.as_posix()} deploy/publish/release workflow missing top-level concurrency")
 
               for job_name, header_comments, job_lines in parse_jobs(lines):
                   code_lines = [l for l in job_lines if not l.lstrip().startswith("#")]

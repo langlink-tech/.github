@@ -1,0 +1,640 @@
+name: Reusable PR Guards Bundle
+
+on:
+  workflow_call:
+    inputs:
+      enforce_pr_title:
+        description: "Enforce Conventional Commits PR titles on pull_request when true."
+        required: false
+        type: boolean
+        default: false
+      check_contract_docs:
+        description: "Emit an advisory notice when API, schema, env, or migration files change without doc/ADR updates."
+        required: false
+        type: boolean
+        default: true
+      allow_monorepo_tags:
+        description: "Allow <component>-vX.Y.Z, <component>-vYYYY.M.N, and @scope/pkg@X.Y.Z tags in addition to repo-level CalVer/SemVer tags."
+        required: false
+        type: boolean
+        default: true
+      version_scheme:
+        description: "Allowed tag versioning scheme: auto, calver, or semver."
+        required: false
+        type: string
+        default: "auto"
+      check_workflow_bot_safety:
+        description: "Verify workflows tolerate [bot] actors and deploy workflows support workflow_dispatch."
+        required: false
+        type: boolean
+        default: true
+      check_workflow_cost_hygiene:
+        description: "Enforce CI/deploy concurrency, job timeout-minutes, artifact retention-days, and guarded premium runner usage."
+        required: false
+        type: boolean
+        default: true
+      check_workflow_secret_hygiene:
+        description: "Block regressive manual-secret patterns in workflows."
+        required: false
+        type: boolean
+        default: true
+      max_agents_lines:
+        description: "Maximum allowed line count for root AGENTS.md."
+        required: false
+        type: number
+        default: 100
+      require_mise:
+        description: "Require root .mise.toml."
+        required: false
+        type: boolean
+        default: true
+      require_fullstack_json:
+        description: "Require root .fullstack.json."
+        required: false
+        type: boolean
+        default: true
+      require_env_example:
+        description: "Require root .env.example."
+        required: false
+        type: boolean
+        default: false
+      allow_template_override:
+        description: "Allow repo-local .github/pull_request_template.md or .github/ISSUE_TEMPLATE/."
+        required: false
+        type: boolean
+        default: false
+      secret_scan_blocking:
+        description: "When true (default), fail the job if secrets are found."
+        required: false
+        type: boolean
+        default: true
+      secret_scan_mode:
+        description: "Secret scan scope: 'pr-diff' (default for pull_request; full history on non-PR/merge_group) or 'full'."
+        required: false
+        type: string
+        default: "pr-diff"
+      timeout_minutes:
+        description: "Job timeout in minutes."
+        required: false
+        type: number
+        default: 10
+      runs_on:
+        description: "Optional explicit runner label override. Defaults to ubuntu-slim unless CI_GUARD_RUNNER_PROVIDER overrides."
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  tag-format:
+    if: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
+    runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.CI_GUARD_RUNNER_PROVIDER == 'ubuntu-latest' && 'ubuntu-latest' || (vars.CI_GUARD_RUNNER_PROVIDER == 'gcp' && github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'gcp-linux-std' || (vars.CI_GUARD_RUNNER_PROVIDER == 'blacksmith' && github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'blacksmith-2vcpu-ubuntu-2404' || 'ubuntu-slim'))) }}
+    timeout-minutes: 5
+    steps:
+      - name: Validate pushed tag format
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+          ALLOW_MONOREPO: ${{ inputs.allow_monorepo_tags }}
+          VERSION_SCHEME: ${{ inputs.version_scheme }}
+        run: |
+          python3 - <<'PY'
+          import datetime, os, re, sys
+
+          tag = os.environ["TAG_NAME"]
+          allow_monorepo = os.environ.get("ALLOW_MONOREPO", "true").lower() == "true"
+          scheme = os.environ.get("VERSION_SCHEME", "auto").strip().lower() or "auto"
+          if scheme not in {"auto", "calver", "semver"}:
+              print(f"::error::Invalid version_scheme '{scheme}': expected 'auto', 'calver', or 'semver'.", file=sys.stderr)
+              sys.exit(1)
+
+          calver_ym_core = r"20[0-9]{2}\.(?:[1-9]|1[0-2])\.(?:[1-9][0-9]*)"
+          calver_ym = rf"v{calver_ym_core}"
+          semver_core = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-(?:alpha|beta|rc)\.(?:0|[1-9][0-9]*))?"
+          semver = rf"v{semver_core}"
+          calver_ymd_re = re.compile(r"^v(?P<year>[0-9]{4})\.(?P<month>0[1-9]|1[0-2])\.(?P<day>0[1-9]|[12][0-9]|3[01])(?:\.[1-9][0-9]*)?$")
+          monorepo_prefix = r"[a-z0-9]+(?:[._-][a-z0-9]+)*"
+          monorepo_npm = rf"@[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*@{semver_core}"
+
+          def is_valid_legacy_ymd(candidate: str) -> bool:
+              m = calver_ymd_re.fullmatch(candidate)
+              if not m:
+                  return False
+              try:
+                  datetime.date(int(m.group("year")), int(m.group("month")), int(m.group("day")))
+              except ValueError:
+                  return False
+              return True
+
+          patterns = []
+          if scheme in {"auto", "calver"}:
+              patterns.append(calver_ym)
+              if allow_monorepo:
+                  patterns.append(rf"{monorepo_prefix}-{calver_ym}")
+          if scheme in {"auto", "semver"}:
+              patterns.append(semver)
+              if allow_monorepo:
+                  patterns.append(rf"{monorepo_prefix}-{semver}")
+                  patterns.append(monorepo_npm)
+
+          pattern = re.compile(r"^(?:" + "|".join(patterns) + r")$")
+          if not (pattern.fullmatch(tag) or (scheme == "auto" and is_valid_legacy_ymd(tag))):
+              print(f"::error::Tag '{tag}' does not match engineering standards (scheme={scheme}).", file=sys.stderr)
+              sys.exit(1)
+          print(f"Tag '{tag}' matches engineering standards (scheme={scheme}).")
+          PY
+
+  pr-guards:
+    if: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
+    runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.CI_GUARD_RUNNER_PROVIDER == 'ubuntu-latest' && 'ubuntu-latest' || (vars.CI_GUARD_RUNNER_PROVIDER == 'gcp' && github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'gcp-linux-std' || (vars.CI_GUARD_RUNNER_PROVIDER == 'blacksmith' && github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'blacksmith-2vcpu-ubuntu-2404' || 'ubuntu-slim'))) }}
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          ref: >-
+            ${{ github.event_name == 'pull_request' && github.event.pull_request.merged &&
+                github.event.pull_request.head.repo.full_name == github.repository &&
+                format('refs/pull/{0}/head', github.event.pull_request.number) || '' }}
+
+      - name: Validate Conventional Commits PR title
+        if: ${{ github.event_name == 'pull_request' && inputs.enforce_pr_title }}
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          python3 - <<'PY'
+          import os, re, sys
+
+          title = os.environ["PR_TITLE"]
+          pattern = re.compile(
+              r"^(?:feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)"
+              r"(?:\([a-z0-9._/-]+\))?!?: .+$"
+          )
+          if not pattern.match(title):
+              print(
+                  f"::error::PR title '{title}' must follow Conventional Commits: "
+                  "<type>[optional (scope)][!]: <description>",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+          print(f"PR title '{title}' matches Conventional Commits.")
+          PY
+
+      - name: Remind on contract changes without docs or ADR updates
+        if: ${{ github.event_name == 'pull_request' && inputs.check_contract_docs }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          python3 - <<'PY'
+          import os, re, subprocess
+
+          diff = subprocess.check_output(
+              ["git", "diff", "--no-renames", "--name-status", "-z", f"{os.environ['BASE_SHA']}...{os.environ['HEAD_SHA']}"],
+              text=True,
+          )
+          fields = diff.rstrip("\0").split("\0") if diff else []
+          if len(fields) % 2:
+              raise ValueError("Incomplete git name-status output")
+          changed = list(zip(fields[::2], fields[1::2]))
+          contract_re = re.compile(
+              r"(?:^|/)(?:openapi|swagger|schemas?|migrations?|alembic|prisma|drizzle|api|routes|contracts?)(?:/|\.)"
+              r"|^\.env\.example$|schema\.(?:sql|prisma|json|toml)$",
+              re.IGNORECASE,
+          )
+          doc_re = re.compile(
+              r"(?:^|/)(?:docs|adr|specs)/|(?:^|/)(?:README|CHANGELOG)(?:\.[^/]+)?$|\.md$",
+              re.IGNORECASE,
+          )
+
+          contract_files = [f for _, f in changed if contract_re.search(f)]
+          doc_files = [f for status, f in changed if status != "D" and doc_re.search(f)]
+          if contract_files and not doc_files:
+              print(
+                  "::notice::API, schema, env, or migration files changed without doc/ADR/spec updates. "
+                  "Confirm whether docs or an ADR under docs/adr/ need updating."
+              )
+              summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+              if summary_path:
+                  with open(summary_path, "a", encoding="utf-8") as fh:
+                      fh.write("### Standards Guard: Contract Change Reminder\n\n")
+                      for path in contract_files[:20]:
+                          fh.write(f"- `{path}`\n")
+          PY
+
+      - name: Verify workflow bot safety, cost hygiene, and secret hygiene
+        if: ${{ inputs.check_workflow_bot_safety || inputs.check_workflow_cost_hygiene || inputs.check_workflow_secret_hygiene }}
+        env:
+          CHECK_BOT_SAFETY: ${{ inputs.check_workflow_bot_safety }}
+          CHECK_COST_HYGIENE: ${{ inputs.check_workflow_cost_hygiene }}
+          CHECK_SECRET_HYGIENE: ${{ inputs.check_workflow_secret_hygiene }}
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, re, sys
+
+          def as_bool(name: str, default: bool) -> bool:
+              val = os.environ.get(name)
+              return default if not val else val.strip().lower() == "true"
+
+          wf_dir = pathlib.Path(".github/workflows")
+          if not wf_dir.is_dir():
+              sys.exit(0)
+
+          check_bot = as_bool("CHECK_BOT_SAFETY", True)
+          check_cost = as_bool("CHECK_COST_HYGIENE", True)
+          check_secret = as_bool("CHECK_SECRET_HYGIENE", True)
+          errors: list[str] = []
+
+          actor_expr_re = re.compile(r"\$\{\{\s*github\.(?:triggering_)?actor\s*\}\}|\$\{?GITHUB_(?:TRIGGERING_)?ACTOR\}?")
+          actor_assign_re = re.compile(r"""\b(?P<var>(?:GHCR|DOCKER|REGISTRY)_USER(?:NAME)?|ACTOR)\b\s*[:=]\s*["']?(?:\$\{\{\s*github\.(?:triggering_)?actor\s*\}\}|\$\{?GITHUB_(?:TRIGGERING_)?ACTOR\}?)["']?""")
+          regex_match_re = re.compile(r"""["']?(?P<target>\$\{?(?P<var>[A-Za-z_][A-Za-z0-9_]*)\}?|\$\{\{\s*github\.(?:triggering_)?actor\s*\}\}|\$\{?GITHUB_(?:TRIGGERING_)?ACTOR\}?)["']?\s*=~\s*(?P<quote>["']?)(?P<pattern>\^[^\s;"']+?\$)(?P=quote)""")
+          ssh_re = re.compile(r"(?<![A-Za-z0-9_.-])ssh(?![A-Za-z0-9_.-])")
+          printf_q_re = re.compile(r"\bprintf\b[^\n;|&]*%q")
+          unsafe_ssh_re = re.compile(r"\$\{\{\s*github\.(?:triggering_)?actor\s*\}\}|\$\{?(?:GITHUB_(?:TRIGGERING_)?ACTOR|(?:GHCR|DOCKER|REGISTRY)_USER(?:NAME)?)\}?")
+          deploy_stem_re = re.compile(r"(?:^|[-_])(?:deploy|cd|release)(?:[-_]|$)", re.IGNORECASE)
+          deploy_lock_stem_re = re.compile(r"(?:^|[-_])(?:deploy|cd|publish|release)(?:[-_]|$)", re.IGNORECASE)
+          release_stem_re = re.compile(r"(?:^|[-_])(?:release|publish)(?:[-_]|$)", re.IGNORECASE)
+          tailscale_deploy_re = re.compile(r"reusable-tailscale-deploy\.yml@")
+          job_key_re = re.compile(r"^  ([A-Za-z0-9_-]+):\s*(?:#.*)?$")
+          step_start_re = re.compile(r"^      -\s+")
+          upload_artifact_re = re.compile(r"^\s*(?:-\s*)?uses:\s*['\"]?actions/upload-artifact@")
+          retention_re = re.compile(r"^\s+retention-days:\s*['\"]?([^'\"#\s]+)")
+          premium_os_re = re.compile(r"\b(?:macos|windows)\b", re.IGNORECASE)
+          non_reusable_events = {"pull_request", "pull_request_target", "push", "schedule", "workflow_run", "workflow_dispatch", "repository_dispatch", "merge_group"}
+          existing_file_re = re.compile(r"^\s*env_sync_mode\s*:\s*['\"]?existing-file['\"]?(?:\s|$|#)")
+          secrets_inherit_re = re.compile(r"^\s*secrets\s*:\s*['\"]?inherit['\"]?(?:\s|$)")
+          forbidden_secrets = ("SERVER_HOST", "SERVER_USER", "SERVER_HOST_KEY", "TAILSCALE_OAUTH_CLIENT_ID", "TAILSCALE_OAUTH_SECRET", "TAILSCALE_API_KEY", "TAILSCALE_AUTHKEY", "CONTRACT_SYNC_TOKEN", "CATALOG_DISPATCH_TOKEN", "GOVERNANCE_SYNC_TRIGGER_TOKEN", "CODEX_GITHUB_PERSONAL_ACCESS_TOKEN", "GITHUB_PAT_TOKEN")
+          secret_ref_re = re.compile(r"\bsecrets\.(" + "|".join(forbidden_secrets) + r")\b")
+          mint_cmd_re = re.compile(r"\bgh\s+secret\s+set\b|\bgcloud\s+iam\s+service-accounts\s+keys\s+create\b")
+
+          def strip_yaml_comment(line: str) -> str:
+              in_single = in_double = False
+              i, n = 0, len(line)
+              while i < n:
+                  ch = line[i]
+                  if in_single:
+                      if ch == "'":
+                          if i + 1 < n and line[i + 1] == "'":
+                              i += 2
+                              continue
+                          in_single = False
+                  elif in_double:
+                      if ch == "\\":
+                          i += 2
+                          continue
+                      if ch == '"':
+                          in_double = False
+                  else:
+                      if ch == "'" and (i == 0 or line[i - 1] in " \t:[,="):
+                          in_single = True
+                      elif ch == '"' and (i == 0 or line[i - 1] in " \t:[,="):
+                          in_double = True
+                      elif ch == "#" and (i == 0 or line[i - 1].isspace()):
+                          return line[:i]
+                  i += 1
+              return line
+
+          def parse_on_section(lines: list[str]) -> tuple[bool, bool, bool]:
+              on_idx = None
+              for i, line in enumerate(lines):
+                  s = line.strip()
+                  if not s or s.startswith("#"):
+                      continue
+                  m = re.match(r"^on:\s*(.*)$", line)
+                  if m:
+                      inline = m.group(1).split("#", 1)[0].strip()
+                      if inline:
+                          tokens = {t.strip() for t in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", inline)}
+                          return ("pull_request" in tokens, "push" in tokens, "workflow_call" in tokens and not (tokens & non_reusable_events))
+                      on_idx = i
+                      break
+              if on_idx is None:
+                  return False, False, False
+              events: dict[str, list[str]] = {}
+              cur_ev: str | None = None
+              for line in lines[on_idx + 1 :]:
+                  if line and not line[0].isspace() and not line.startswith("#"):
+                      break
+                  stripped = line.strip()
+                  if not stripped or stripped.startswith("#"):
+                      continue
+                  m = re.match(r"^  ([A-Za-z_][A-Za-z0-9_]*):(?:\s*(.*))?$", line)
+                  if m:
+                      cur_ev = m.group(1)
+                      events[cur_ev] = []
+                      rest = (m.group(2) or "").split("#", 1)[0].strip()
+                      if rest:
+                          events[cur_ev].append(rest)
+                  elif cur_ev is not None:
+                      events[cur_ev].append(stripped)
+              ev_names = set(events.keys())
+              has_branch_push = False
+              if "push" in events:
+                  push_lines = [l for l in events["push"] if not l.startswith("#")]
+                  subkeys = [m.group(1) for l in push_lines for m in [re.match(r"^([A-Za-z_-]+):", l)] if m]
+                  has_branch_push = not subkeys or not (set(subkeys) <= {"tags", "tags-ignore"})
+              return ("pull_request" in ev_names, has_branch_push, "workflow_call" in ev_names and not (ev_names & non_reusable_events))
+
+          def parse_jobs(lines: list[str]) -> list[tuple[str, list[str], list[str]]]:
+              jobs_idx = next((i for i, l in enumerate(lines) if re.match(r"^jobs:\s*(?:#.*)?$", l)), None)
+              if jobs_idx is None:
+                  return []
+              jobs, cur_name, cur_lines, cur_hdr, pending = [], None, [], [], []
+              for line in lines[jobs_idx + 1 :]:
+                  if line and not line[0].isspace() and not line.startswith("#"):
+                      break
+                  if line.lstrip().startswith("#"):
+                      if len(line) - len(line.lstrip(" ")) <= 2:
+                          pending.append(line)
+                      elif cur_name is not None:
+                          cur_lines.append(line)
+                      continue
+                  m = job_key_re.match(line)
+                  if m:
+                      if cur_name is not None:
+                          jobs.append((cur_name, cur_hdr, cur_lines))
+                      cur_name, cur_hdr, cur_lines, pending = m.group(1), pending, [], []
+                      continue
+                  pending = []
+                  if cur_name is not None:
+                      cur_lines.append(line)
+              if cur_name is not None:
+                  jobs.append((cur_name, cur_hdr, cur_lines))
+              return jobs
+
+          for path in sorted({*wf_dir.glob("*.yml"), *wf_dir.glob("*.yaml")}):
+              raw = path.read_text(encoding="utf-8", errors="replace")
+              lines = raw.splitlines()
+              has_pr, has_branch_push, is_reusable_only = parse_on_section(lines)
+
+              if check_bot:
+                  cleaned = "\n".join(line for line in lines if not line.lstrip().startswith("#"))
+                  actor_vars = {m.group("var") for m in actor_assign_re.finditer(cleaned)}
+                  for m in regex_match_re.finditer(cleaned):
+                      if actor_expr_re.search(m.group("target")) or m.group("var") in actor_vars:
+                          pat = m.group("pattern")
+                          try:
+                              ok = "[bot]" in pat or r"\[bot\]" in pat or bool(re.compile(pat).fullmatch("langlink-pr-approver[bot]"))
+                          except re.error:
+                              ok = False
+                          if not ok:
+                              errors.append(f"{path}: regex {pat!r} rejects [bot] actors")
+                              break
+                  for line in re.sub(r"\\\r?\n\s*", " ", cleaned).splitlines():
+                      if not ssh_re.search(line):
+                          continue
+                      for seg in re.split(r"\s*(?:\|\||&&|\||;)\s*", line.strip()):
+                          if ssh_re.search(seg) and not printf_q_re.search(seg) and unsafe_ssh_re.search(seg):
+                              errors.append(f"{path}: raw ssh interpolation of actor/registry username")
+                              break
+                  if deploy_stem_re.search(path.stem) and not is_reusable_only and not re.search(r"^\s*workflow_dispatch\s*:|^\s*on\s*:\s*\[[^\]]*\bworkflow_dispatch\b", cleaned, re.M):
+                      errors.append(f"{path}: deploy/release workflow missing workflow_dispatch")
+
+              if check_cost:
+                  is_release = bool(release_stem_re.search(path.stem))
+                  has_concurrency = any(re.match(r"^concurrency:\s*", l) for l in lines if not l.lstrip().startswith("#"))
+                  if has_pr and not is_reusable_only and not has_concurrency:
+                      errors.append(f"ci-missing-concurrency: {path.as_posix()} triggers on pull_request without top-level concurrency")
+                  if deploy_lock_stem_re.search(path.stem) and not is_reusable_only and not has_concurrency and not tailscale_deploy_re.search(raw) and "cost-guard: allow-missing-concurrency" not in raw:
+                      errors.append(f"deploy-missing-concurrency: {path.as_posix()} deploy/publish/release workflow missing top-level concurrency")
+                  for job_name, hdr, job_lines in parse_jobs(lines):
+                      code_lines = [l for l in job_lines if not l.lstrip().startswith("#")]
+                      job_text_all = "\n".join(hdr + job_lines)
+                      runs_on_lines = [l for l in code_lines if re.match(r"^    runs-on:\s*", l)]
+                      if not runs_on_lines:
+                          continue
+                      if not any(re.match(r"^    timeout-minutes:\s*", l) for l in code_lines) and "cost-guard: allow-no-timeout" not in job_text_all:
+                          errors.append(f"job-missing-timeout: {path.as_posix()} job '{job_name}' missing timeout-minutes")
+                      if has_branch_push and not is_release and not is_reusable_only:
+                          is_premium = any(premium_os_re.search(l.split("#", 1)[0]) for l in runs_on_lines)
+                          if is_premium and not any(re.match(r"^    if:\s*", l) for l in code_lines) and "cost-guard: allow-premium-on-push" not in job_text_all:
+                              errors.append(f"premium-runner-on-push: {path.as_posix()} job '{job_name}' uses macOS/Windows runner on branch push without job-level if guard")
+                      steps, cur_step, in_steps = [], None, False
+                      for l in job_lines:
+                          if re.match(r"^    steps:\s*(?:#.*)?$", l):
+                              in_steps = True
+                              continue
+                          if not in_steps:
+                              continue
+                          if re.match(r"^    [A-Za-z0-9_-]+:", l):
+                              break
+                          if step_start_re.match(l):
+                              if cur_step is not None:
+                                  steps.append(cur_step)
+                              cur_step = [l]
+                          elif cur_step is not None:
+                              cur_step.append(l)
+                      if cur_step is not None:
+                          steps.append(cur_step)
+                      for idx, step in enumerate(steps, 1):
+                          step_code = [l for l in step if not l.lstrip().startswith("#")]
+                          if not any(upload_artifact_re.match(l) for l in step_code):
+                              continue
+                          ret_val = next((m.group(1) for l in step_code for m in [retention_re.match(l)] if m), None)
+                          if ret_val is None:
+                              errors.append(f"artifact-missing-retention: {path.as_posix()} job '{job_name}' step #{idx} uses actions/upload-artifact without retention-days")
+                          elif ret_val.isdigit() and int(ret_val) > 30:
+                              errors.append(f"artifact-missing-retention: {path.as_posix()} job '{job_name}' step #{idx} sets retention-days={ret_val} (>30)")
+
+              if check_secret and not is_reusable_only:
+                  for idx, line in enumerate(lines, 1):
+                      code = strip_yaml_comment(line)
+                      if not code.strip():
+                          continue
+                      if existing_file_re.match(code):
+                          errors.append(f"secret-hygiene: {path.as_posix()}:{idx} uses deprecated env_sync_mode: existing-file")
+                      if secrets_inherit_re.match(code):
+                          errors.append(f"secret-hygiene: {path.as_posix()}:{idx} uses secrets: inherit")
+                      for m in secret_ref_re.finditer(code):
+                          errors.append(f"secret-hygiene: {path.as_posix()}:{idx} references legacy static secret secrets.{m.group(1)}")
+                      if mint_cmd_re.search(code):
+                          errors.append(f"secret-hygiene: {path.as_posix()}:{idx} invokes forbidden static secret creation command in CI")
+
+          if errors:
+              for err in errors:
+                  print(f"::error::{err}", file=sys.stderr)
+              sys.exit(1)
+          print("Workflow bot safety, cost hygiene, and secret hygiene checks passed.")
+          PY
+
+      - name: Check repository conformance baseline
+        env:
+          MAX_AGENTS_LINES: ${{ inputs.max_agents_lines }}
+          REQUIRE_MISE: ${{ inputs.require_mise }}
+          REQUIRE_FULLSTACK_JSON: ${{ inputs.require_fullstack_json }}
+          REQUIRE_ENV_EXAMPLE: ${{ inputs.require_env_example }}
+          ALLOW_TEMPLATE_OVERRIDE: ${{ inputs.allow_template_override }}
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, re, sys
+
+          def as_bool(name: str, default: bool) -> bool:
+              val = os.environ.get(name)
+              return default if not val else val.strip().lower() == "true"
+
+          max_agents_lines = int(os.environ.get("MAX_AGENTS_LINES", "100"))
+          require_mise = as_bool("REQUIRE_MISE", True)
+          require_fullstack_json = as_bool("REQUIRE_FULLSTACK_JSON", True)
+          require_env_example = as_bool("REQUIRE_ENV_EXAMPLE", False)
+          allow_template_override = as_bool("ALLOW_TEMPLATE_OVERRIDE", False)
+
+          root = pathlib.Path(".")
+          errors: list[str] = []
+          required_paths = [".github/CODEOWNERS", "AGENTS.md"]
+          if require_mise:
+              required_paths.append(".mise.toml")
+          if require_fullstack_json:
+              required_paths.append(".fullstack.json")
+          if require_env_example:
+              required_paths.append(".env.example")
+          for rel in required_paths:
+              if not (root / rel).is_file():
+                  errors.append(f"missing-required-file: {rel}")
+
+          agents_path = root / "AGENTS.md"
+          if agents_path.is_file():
+              text = agents_path.read_text(encoding="utf-8", errors="replace")
+              lines = text.splitlines()
+              if not lines or not text.strip():
+                  errors.append("agents-empty: AGENTS.md must not be empty")
+              elif len(lines) > max_agents_lines:
+                  errors.append(f"agents-too-long: AGENTS.md has {len(lines)} lines (max {max_agents_lines})")
+
+          if not allow_template_override:
+              if (root / ".github" / "pull_request_template.md").exists():
+                  errors.append("template-override: remove .github/pull_request_template.md (inherit Org default)")
+              if (root / ".github" / "ISSUE_TEMPLATE").exists():
+                  errors.append("template-override: remove .github/ISSUE_TEMPLATE/ (inherit Org default)")
+
+          wf_dir = root / ".github" / "workflows"
+          uses_re = re.compile(r"^\s*(?:-\s*)?uses:\s*['\"]?([^'\"\s#]+)")
+          pinned_sha_re = re.compile(r"@[0-9a-f]{40}$")
+          if wf_dir.is_dir():
+              for wf_path in sorted({*wf_dir.glob("*.yml"), *wf_dir.glob("*.yaml")}):
+                  for lineno, line in enumerate(wf_path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+                      if line.lstrip().startswith("#"):
+                          continue
+                      m = uses_re.match(line)
+                      if not m:
+                          continue
+                      ref = m.group(1)
+                      if ref.startswith("./") or ref.startswith("docker://"):
+                          continue
+                      if not pinned_sha_re.search(ref):
+                          errors.append(f"unpinned-action: {wf_path.as_posix()}:{lineno} uses '{ref}' without 40-char SHA")
+
+          env_example = root / ".env.example"
+          secret_patterns = [
+              ("github_token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b")),
+              ("openai_key", re.compile(r"\bsk-[A-Za-z0-9_-]{16,}\b")),
+              ("aws_key", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
+              ("private_key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
+              ("jwt", re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b")),
+          ]
+          if env_example.is_file():
+              for lineno, line in enumerate(env_example.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+                  stripped = line.strip()
+                  if not stripped or stripped.startswith("#"):
+                      continue
+                  for kind, pat in secret_patterns:
+                      if pat.search(stripped):
+                          errors.append(f"env-example-secret: .env.example:{lineno} matches {kind} pattern")
+
+          if errors:
+              for err in errors:
+                  print(f"::error::{err}", file=sys.stderr)
+              sys.exit(1)
+          print("Repository conformance baseline checks passed.")
+          PY
+
+      - name: Install Infisical CLI (pinned, checksum-verified)
+        env:
+          INFISICAL_CLI_VERSION: "0.43.138"
+          INFISICAL_CLI_SHA256: "45a98380964650e4cc2b57ff5361d174afb55b3daf7c2465640d3a7bb7550f92"
+        run: |
+          set -euo pipefail
+          if [[ ! "${INFISICAL_CLI_SHA256}" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "Invalid pinned SHA-256 digest" >&2
+            exit 1
+          fi
+          if command -v infisical >/dev/null 2>&1 \
+            && [[ -f /opt/infisical-cli/version ]] \
+            && [[ "$(cat /opt/infisical-cli/version)" == "${INFISICAL_CLI_VERSION}:${INFISICAL_CLI_SHA256}" ]]; then
+            echo "Reusing pre-baked checksum-verified infisical ${INFISICAL_CLI_VERSION}"
+            infisical --version
+            exit 0
+          fi
+          archive="cli_${INFISICAL_CLI_VERSION}_linux_amd64.tar.gz"
+          workdir="${RUNNER_TEMP}/infisical-cli"
+          mkdir -p "${workdir}/bin"
+          curl -fsSL --max-redirs 5 --retry 3 -o "${workdir}/${archive}" \
+            "https://github.com/Infisical/cli/releases/download/v${INFISICAL_CLI_VERSION}/${archive}"
+          echo "${INFISICAL_CLI_SHA256}  ${workdir}/${archive}" | sha256sum -c -
+          tar -xzf "${workdir}/${archive}" -C "${workdir}/bin" infisical
+          echo "${workdir}/bin" >> "${GITHUB_PATH}"
+          "${workdir}/bin/infisical" --version
+
+      - name: Run redacted secret scan
+        env:
+          SCAN_EXIT_CODE: ${{ inputs.secret_scan_blocking && 1 || 0 }}
+          SCAN_MODE: ${{ inputs.secret_scan_mode }}
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p reports/security
+          report_path="reports/security/infisical-secret-scan.sarif"
+          case "${SCAN_MODE}" in
+            full)
+              infisical scan \
+                --source . \
+                --redact \
+                --no-color \
+                --report-format sarif \
+                --report-path "${report_path}" \
+                --exit-code "${SCAN_EXIT_CODE}"
+              ;;
+            pr-diff)
+              if [[ "${EVENT_NAME}" == "pull_request" ]]; then
+                if [[ ! "${BASE_SHA}" =~ ^[0-9a-f]{40}$ ]] \
+                  || [[ ! "${HEAD_SHA}" =~ ^[0-9a-f]{40}$ ]] \
+                  || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null \
+                  || ! git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null; then
+                  echo "::error::pr-diff mode requires valid, locally reachable pull_request base/head SHAs" >&2
+                  exit 1
+                fi
+                infisical scan \
+                  --source . \
+                  --redact \
+                  --no-color \
+                  --log-opts "${BASE_SHA}..${HEAD_SHA}" \
+                  --report-format sarif \
+                  --report-path "${report_path}" \
+                  --exit-code "${SCAN_EXIT_CODE}"
+              else
+                infisical scan \
+                  --source . \
+                  --redact \
+                  --no-color \
+                  --report-format sarif \
+                  --report-path "${report_path}" \
+                  --exit-code "${SCAN_EXIT_CODE}"
+              fi
+              ;;
+            *)
+              echo "::error::Unsupported secret_scan_mode '${SCAN_MODE}' (expected 'full' or 'pr-diff')" >&2
+              exit 1
+              ;;
+          esac
+
+      - name: Upload secret scan report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: infisical-secret-scan
+          path: reports/security/infisical-secret-scan.sarif
+          retention-days: 7
+          if-no-files-found: ignore
