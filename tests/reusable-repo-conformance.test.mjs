@@ -511,3 +511,20 @@ test("workflow cost hygiene detects multiline and mapping runs-on matrix express
     rmSync(listOkDir, { recursive: true, force: true });
   }
 });
+
+test("reusable-standards-guard and reusable-repo-conformance default to ubuntu-slim with CI_GUARD_RUNNER_PROVIDER override", () => {
+  const expectedExpr =
+    "runs-on: ${{ inputs.runs_on != '' && inputs.runs_on || (vars.CI_GUARD_RUNNER_PROVIDER == 'ubuntu-latest' && 'ubuntu-latest' || (vars.CI_GUARD_RUNNER_PROVIDER == 'gcp' && github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'gcp-linux-std' || (vars.CI_GUARD_RUNNER_PROVIDER == 'blacksmith' && github.event.repository.private == true && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'blacksmith-2vcpu-ubuntu-2404' || 'ubuntu-slim'))) }}";
+  assert.equal(
+    standardsWf.split(expectedExpr).length - 1,
+    4,
+    "all 4 jobs in reusable-standards-guard.yml should default to ubuntu-slim",
+  );
+  assert.equal(
+    conformanceWf.split(expectedExpr).length - 1,
+    1,
+    "conformance job in reusable-repo-conformance.yml should default to ubuntu-slim",
+  );
+  assert.doesNotMatch(standardsWf, /vars\.CI_RUNNER_PROVIDER/);
+  assert.doesNotMatch(conformanceWf, /vars\.CI_RUNNER_PROVIDER/);
+});
