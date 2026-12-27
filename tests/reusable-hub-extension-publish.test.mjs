@@ -192,3 +192,18 @@ test("validate step uses POSIX ERE (no PCRE) and accepts/rejects inputs accurate
     assert.throws(() => runValidate(overrides), expectedErr, `expected rejection for ${JSON.stringify(overrides)}`);
   }
 });
+
+test("verify step accepts CalVer YYYY.M.N and SemVer without leading zeros and rejects leading zeros", () => {
+  const verifyStep = wf.jobs.package.steps.find((s) => s.id === "verify");
+  assert.ok(verifyStep && typeof verifyStep.run === "string");
+  assert.match(verifyStep.run, /CalVer YYYY\.M\.N or SemVer X\.Y\.Z without leading zeros/);
+  const regexMatch = verifyStep.run.match(/assert\.match\(\s*String\(manifest\.version\),\s*(\/[^/]+\/u)/);
+  assert.ok(regexMatch, "verify step must match manifest.version with a regex");
+  const versionRe = new RegExp(regexMatch[1].slice(1, -2), "u");
+  for (const ok of ["2026.12.1", "2027.1.1", "0.9.9", "1.0.62"]) {
+    assert.match(ok, versionRe, `expected valid extension version ${ok}`);
+  }
+  for (const bad of ["2027.01.1", "1.231206", "01.2.3", "v2026.12.1"]) {
+    assert.doesNotMatch(bad, versionRe, `expected invalid extension version ${bad}`);
+  }
+});

@@ -14,10 +14,15 @@ on:
         type: boolean
         default: true
       allow_monorepo_tags:
-        description: "Allow <component>-vX.Y.Z and @scope/pkg@X.Y.Z tags in addition to repo-level SemVer/CalVer tags."
+        description: "Allow <component>-vX.Y.Z, <component>-vYYYY.M.N, and @scope/pkg@X.Y.Z tags in addition to repo-level CalVer/SemVer tags."
         required: false
         type: boolean
         default: true
+      version_scheme:
+        description: "Allowed tag versioning scheme: auto (CalVer YYYY.M.N, SemVer X.Y.Z, and legacy CalVer YYYY.MM.DD), calver (strict vYYYY.M.N), or semver (strict vX.Y.Z)."
+        required: false
+        type: string
+        default: "auto"
       check_workflow_bot_safety:
         description: "Verify workflows tolerate [bot] actors and deploy workflows support workflow_dispatch."
         required: false
@@ -57,31 +62,72 @@ jobs:
         env:
           TAG_NAME: ${{ github.ref_name }}
           ALLOW_MONOREPO: ${{ inputs.allow_monorepo_tags }}
+          VERSION_SCHEME: ${{ inputs.version_scheme }}
         run: |
           python3 - <<'PY'
-          import os, re, sys
+          import datetime, os, re, sys
 
           tag = os.environ["TAG_NAME"]
           allow_monorepo = os.environ.get("ALLOW_MONOREPO", "true").lower() == "true"
-          semver = r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-(?:alpha|beta|rc)\.(?:0|[1-9][0-9]*))?"
-          calver = r"v[0-9]{4}\.(?:0[1-9]|1[0-2])\.(?:0[1-9]|[12][0-9]|3[01])(?:\.[1-9][0-9]*)?"
-          patterns = [semver, calver]
-          if allow_monorepo:
-              patterns.append(rf"[a-z0-9][a-z0-9._-]*-{semver}")
-              patterns.append(
-                  r"@[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*@(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
-                  r"(?:-(?:alpha|beta|rc)\.(?:0|[1-9][0-9]*))?"
-              )
-          pattern = re.compile(r"^(?:" + "|".join(patterns) + r")$")
-
-          if not pattern.match(tag):
+          scheme = os.environ.get("VERSION_SCHEME", "auto").strip().lower() or "auto"
+          if scheme not in {"auto", "calver", "semver"}:
               print(
-                  f"::error::Tag '{tag}' does not match SemVer (vX.Y.Z[-alpha.N|-beta.N|-rc.N]), "
-                  "CalVer milestone (vYYYY.MM.DD[.N]), or allowed monorepo tags.",
+                  f"::error::Invalid version_scheme '{scheme}': expected 'auto', 'calver', or 'semver'.",
                   file=sys.stderr,
               )
               sys.exit(1)
-          print(f"Tag '{tag}' matches engineering standards.")
+
+          calver_ym_core = r"20[0-9]{2}\.(?:[1-9]|1[0-2])\.(?:[1-9][0-9]*)"
+          calver_ym = rf"v{calver_ym_core}"
+          semver_core = (
+              r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
+              r"(?:-(?:alpha|beta|rc)\.(?:0|[1-9][0-9]*))?"
+          )
+          semver = rf"v{semver_core}"
+          calver_ymd_re = re.compile(
+              r"^v(?P<year>[0-9]{4})\.(?P<month>0[1-9]|1[0-2])\.(?P<day>0[1-9]|[12][0-9]|3[01])(?:\.[1-9][0-9]*)?$"
+          )
+          monorepo_prefix = r"[a-z0-9]+(?:[._-][a-z0-9]+)*"
+          monorepo_npm = rf"@[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*@{semver_core}"
+
+          def is_valid_legacy_ymd(candidate: str) -> bool:
+              m = calver_ymd_re.fullmatch(candidate)
+              if not m:
+                  return False
+              try:
+                  datetime.date(int(m.group("year")), int(m.group("month")), int(m.group("day")))
+              except ValueError:
+                  return False
+              return True
+
+          patterns = []
+          if scheme in {"auto", "calver"}:
+              patterns.append(calver_ym)
+              if allow_monorepo:
+                  patterns.append(rf"{monorepo_prefix}-{calver_ym}")
+          if scheme in {"auto", "semver"}:
+              patterns.append(semver)
+              if allow_monorepo:
+                  patterns.append(rf"{monorepo_prefix}-{semver}")
+                  patterns.append(monorepo_npm)
+
+          pattern = re.compile(r"^(?:" + "|".join(patterns) + r")$")
+          matched = bool(pattern.fullmatch(tag)) or (scheme == "auto" and is_valid_legacy_ymd(tag))
+
+          if not matched:
+              if scheme == "calver":
+                  expected = "CalVer (vYYYY.M.N, unpadded month 1..12, seq >= 1)"
+              elif scheme == "semver":
+                  expected = "SemVer (vX.Y.Z[-alpha.N|-beta.N|-rc.N])"
+              else:
+                  expected = (
+                      "CalVer (vYYYY.M.N, no leading zeros), SemVer (vX.Y.Z[-alpha.N|-beta.N|-rc.N]), "
+                      "or legacy CalVer milestone (vYYYY.MM.DD[.N])"
+                  )
+              suffix = ", or allowed monorepo tags" if allow_monorepo else ""
+              print(f"::error::Tag '{tag}' does not match {expected}{suffix}.", file=sys.stderr)
+              sys.exit(1)
+          print(f"Tag '{tag}' matches engineering standards (scheme={scheme}).")
           PY
 
   pr-title:
