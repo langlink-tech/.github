@@ -37,11 +37,13 @@ for (const rel of RELEASE_WORKFLOWS) {
   });
 }
 
-test("reusable-npm-mcp-publish.yml scopes id-token: write only to publish job", () => {
+test("reusable-npm-mcp-publish.yml scopes id-token: write and attestations: write only to publish job", () => {
   const wf = read(".github/workflows/reusable-npm-mcp-publish.yml");
   const [header, jobsPart] = wf.split("\njobs:\n");
   assert.doesNotMatch(header, /id-token:\s*write/);
-  assert.match(jobsPart, /publish:\n[\s\S]*permissions:\n\s+id-token:\s*write/);
+  assert.doesNotMatch(header, /attestations:\s*write/);
+  assert.match(jobsPart, /publish:\n[\s\S]*permissions:\n\s+id-token:\s*write\n\s+attestations:\s*write/);
+  assert.match(wf, /actions\/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8/);
   assert.match(wf, /npm publish \.\/release\/\*\.tgz --access public --ignore-scripts/);
 });
 
