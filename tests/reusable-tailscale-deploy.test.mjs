@@ -2,7 +2,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync,
+  rmSync, statSync, symlinkSync, writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -174,7 +177,12 @@ test("prepare validation script accepts valid inputs and rejects injection/trave
   const devOut = runValidate({ INPUT_TARGET_BRANCH: "dev", INPUT_IMAGE_NAME_SUFFIX: "" });
   assert.match(devOut, /target_branch=dev/);
 
+  const managed = runValidate({ INPUT_ENV_SYNC_MODE: "infisical-agent", INPUT_DEPLOY_SCRIPT: "" });
+  assert.match(managed, /^env_sync_mode=infisical-agent$/m);
+  assert.match(runValidate({ INPUT_ENV_SYNC_MODE: "existing-file" }), /^env_sync_mode=existing-file$/m);
+
   const badCases = [
+    [{ INPUT_ENV_SYNC_MODE: "infisical-agent" }, /deploy_script/],
     [{ INPUT_HOST_SLUG: "../other" }, /host_slug/],
     [{ INPUT_HOST_SLUG: "SG_PROD" }, /host_slug/],
     [{ INPUT_DEPLOY_SHA: "not-a-sha" }, /deploy_sha/],
@@ -340,4 +348,98 @@ exit 4
   assert.equal(readFileSync(prodEnvPath, "utf8"), "NEW_SECRET=fresh\n");
   assert.equal(statSync(prodEnvPath).mode & 0o777, 0o600);
   assert.equal(existsSync(path.join(workdir, ".env.production.tmp")), false);
+});
+
+test("Agent deployments prove ownership without exporting or replacing the env file", (t) => {
+  const run = wf.jobs.deploy.steps.find((s) => s.name === "Deploy to VPS via Tailscale SSH").run;
+  const start = run.indexOf("# Verify Agent ownership");
+  const end = run.indexOf('export ENV_FILE="${ENV_FILE}"', start);
+  assert.ok(start > 0 && start < run.indexOf("git fetch --tags") && end > start);
+  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'agent-"check-')));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const target = path.join(dir, ".env");
+  const config = path.join(dir, "agent.yaml");
+  const trace = path.join(dir, "operations");
+  // Keep the temporary path out of executable source, even if it contains quotes.
+  const configPath = 'Path("/etc/infisical/agent/agent.yaml")';
+  assert.ok(run.slice(start, end).includes(configPath));
+  const script = run.slice(start, end).replace(configPath, 'Path.cwd() / "agent.yaml"');
+  function stub(name, body) {
+    writeFileSync(path.join(dir, name), "#!/bin/bash\nset -eu\n" + body + "\n", { mode: 0o700 });
+  }
+  stub("systemctl", [
+    'if [ "$1" = is-active ]; then test "$ACTIVE" = yes; exit; fi',
+    'test "$1" = show',
+    'echo "argv[]=/usr/bin/infisical agent start --config $UNIT_CONFIG --telemetry=false ;"',
+  ].join("\n"));
+  stub("git", [
+    'echo "git $1" >> "$TRACE"',
+    'case "$1" in',
+    '  ls-tree) if [ "$TRACKED" = "$3" ]; then echo .env; fi ;;',
+    '  rev-parse) echo "$DEPLOY_SHA" ;;',
+    '  checkout) if [ "$LATE" = yes ]; then chmod 644 "$ENV_FILE"; fi ;;',
+    'esac',
+  ].join("\n"));
+  stub("docker", 'echo "docker $1" >> "$TRACE"');
+  stub("infisical", 'echo unexpected-export >> "$TRACE"; exit 1');
+  const template = {
+    "destination-path": target,
+    "template-content": "{{ example }}",
+    config: { "file-permission": "0600" },
+  };
+  const content = "SYNTHETIC=marker\n";
+  writeFileSync(target, content, { mode: 0o600 });
+  const inode = statSync(target).ino;
+  function check({ templates = [template], options = {}, malformed = false, ok = false } = {}) {
+    writeFileSync(trace, "");
+    writeFileSync(config, malformed ? "templates: [PRIVATE_MARKER" : JSON.stringify({ templates }), { mode: 0o600 });
+    const env = {
+      PATH: dir + ":" + process.env.PATH, DEPLOY_DIR: dir, ENV_SYNC_MODE: "infisical-agent",
+      DEPLOY_SHA: "a".repeat(40), TARGET_BRANCH: "main", ENV_FILE: ".env", GHCR_USERNAME: "stub",
+      GHCR_TOKEN: "mock", APP_IMAGE: "offline", TRACE: trace, UNIT_CONFIG: config,
+      ACTIVE: "yes", TRACKED: "no", LATE: "no", ...options,
+    };
+    const invoke = () => execFileSync("bash", ["-euo", "pipefail", "-s"], {
+      cwd: dir, env, input: script, stdio: "pipe", encoding: "utf8",
+    });
+    if (ok) {
+      assert.doesNotMatch(invoke(), /SYNTHETIC|PRIVATE_MARKER/);
+      assert.match(readFileSync(trace, "utf8"), /git checkout/);
+    } else {
+      assert.throws(invoke, (err) => {
+        assert.match(err.stderr, /Agent/);
+        assert.doesNotMatch(err.stderr + err.stdout, /PRIVATE_MARKER|SYNTHETIC/);
+        return true;
+      });
+      const calls = readFileSync(trace, "utf8");
+      if (options.LATE === "yes") assert.match(calls, /git checkout/);
+      else assert.doesNotMatch(calls, /git checkout|docker login/);
+    }
+    assert.doesNotMatch(readFileSync(trace, "utf8"), /unexpected-export/);
+    assert.equal(readFileSync(target, "utf8"), content);
+    assert.equal(statSync(target).ino, inode);
+    if (ok) assert.equal(statSync(target).mode & 0o777, 0o600);
+    assert.equal(existsSync(target + ".tmp"), false);
+  }
+  check({ ok: true });
+  check({ options: { ACTIVE: "no" } });
+  check({ options: { UNIT_CONFIG: config + ".bak" } });
+  check({ templates: [] });
+  check({ templates: [template, template] });
+  check({ templates: [{ ...template, "destination-path": target + ".other" }] });
+  check({ templates: [{ ...template, config: { "file-permission": "0644" } }] });
+  check({ malformed: true });
+  check({ options: { TRACKED: "HEAD" } });
+  check({ options: { TRACKED: "a".repeat(40) } });
+  check({ options: { ENV_FILE: ".absent" } });
+  check({ templates: [{ ...template, "template-content": " " }] });
+  chmodSync(config, 0o644);
+  check();
+  chmodSync(config, 0o600);
+  check({ options: { LATE: "yes" } });
+  check();
+  chmodSync(target, 0o600);
+  symlinkSync(target, path.join(dir, "link"));
+  check({ options: { ENV_FILE: "link" }, templates: [{ ...template, "destination-path": path.join(dir, "link") }] });
+  check({ ok: true });
 });

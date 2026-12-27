@@ -13,7 +13,7 @@ on:
         type: string
         default: ""
       env_sync_mode:
-        description: How to manage the env file on the VPS (infisical-export or existing-file).
+        description: Use infisical-export, infisical-agent (verified host-managed Compose), or legacy existing-file.
         required: false
         type: string
         default: infisical-export
@@ -159,8 +159,14 @@ jobs:
           # 4. Validate env_sync_mode and env_file
           case "${INPUT_ENV_SYNC_MODE}" in
             infisical-export|existing-file) ;;
+            infisical-agent)
+              if [ -n "${INPUT_DEPLOY_SCRIPT}" ]; then
+                echo "::error::infisical-agent requires Compose without deploy_script" >&2
+                exit 1
+              fi
+              ;;
             *)
-              echo "::error::env_sync_mode must be 'infisical-export' or 'existing-file'"
+              echo "::error::env_sync_mode must be 'infisical-export', 'infisical-agent' or 'existing-file'"
               exit 1
               ;;
           esac
@@ -434,6 +440,59 @@ jobs:
           set -euo pipefail
           export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin:${HOME}/.local/bin"
 
+          # Verify Agent ownership before the checkout and again before Compose.
+          verify_agent_env() {
+            if ! systemctl is-active --quiet infisical-agent.service ||
+               ! python3 -I -B - "${DEPLOY_DIR}/${ENV_FILE}" <<'PY'
+          import os
+          import stat
+          import subprocess
+          import sys
+          from pathlib import Path
+
+
+          def private_file(path):
+              info = path.lstat()
+              return (stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600
+                      and info.st_uid == os.geteuid() and info.st_nlink == 1 and info.st_size > 0
+                      and path.resolve(strict=True) == path)
+
+
+          def managed(target):
+              import yaml
+
+              config = Path("/etc/infisical/agent/agent.yaml")
+              if not private_file(config) or not private_file(target):
+                  return False
+              command = subprocess.check_output(
+                  ["systemctl", "show", "--property=ExecStart", "--value", "infisical-agent.service"],
+                  text=True, stderr=subprocess.DEVNULL, timeout=10,
+              )
+              args = command.partition("argv[]=")[2].split(" ;", 1)[0].split()
+              if not args or Path(args[0]).name != "infisical" or args[1:5] != ["agent", "start", "--config", str(config)]:
+                  return False
+              templates = yaml.safe_load(config.read_bytes())["templates"]
+              entries = [t for t in templates if t["destination-path"] == str(target)]
+              return (len(entries) == 1 and entries[0]["config"]["file-permission"] == "0600"
+                      and bool(entries[0]["template-content"].strip()))
+
+
+          try:
+              sys.exit(0 if managed(Path(sys.argv[1])) else 1)
+          except Exception:
+              # A parser error can include lines of the host configuration.
+              sys.exit(1)
+          PY
+            then
+              echo "Cannot verify Infisical Agent service, managed destination or private permissions" >&2
+              return 1
+            fi
+          }
+
+          if [ "${ENV_SYNC_MODE}" = "infisical-agent" ]; then
+            verify_agent_env
+          fi
+
           ENV_TMP_FILE=""
           cleanup() {
             if [ -n "${ENV_TMP_FILE:-}" ]; then
@@ -465,6 +524,17 @@ jobs:
           git fetch --tags origin "${TARGET_BRANCH}"
           git fetch origin "${DEPLOY_SHA}"
           git merge-base --is-ancestor "${DEPLOY_SHA}" "origin/${TARGET_BRANCH}"
+
+          # A checkout must not remove or overwrite a file managed by the Agent.
+          if [ "${ENV_SYNC_MODE}" = "infisical-agent" ]; then
+            for rev in HEAD "${DEPLOY_SHA}"; do
+              managed_path="$(git ls-tree --name-only "${rev}" -- "${ENV_FILE}")"
+              if [ -n "${managed_path}" ]; then
+                echo "Refusing checkout of a tracked Agent environment file" >&2
+                exit 1
+              fi
+            done
+          fi
 
           # Log in to GHCR via stdin and pull immutable image before checkout/deploy
           printf '%s' "${GHCR_TOKEN}" | docker login ghcr.io -u "${GHCR_USERNAME}" --password-stdin
@@ -523,6 +593,9 @@ jobs:
             )
             ENV_TMP_FILE=""
           else
+            if [ "${ENV_SYNC_MODE}" = "infisical-agent" ]; then
+              verify_agent_env
+            fi
             if [ ! -s "${ENV_TARGET_FILE}" ]; then
               echo "Refusing to deploy in existing-file mode: ${ENV_FILE} is missing or empty" >&2
               exit 1
