@@ -74,11 +74,6 @@ test("reusable workflows pin external actions by 40-hex SHA and avoid relative .
         "id-token": "write",
         packages: "read",
       });
-    } else if (rel === ".github/workflows/reusable-remote-image-build.yml") {
-      assert.deepEqual(wf.permissions, {
-        contents: "read",
-        "id-token": "write",
-      });
     } else if (rel.includes("reusable-")) {
       assert.deepEqual(wf.permissions, { contents: "read" });
     }
