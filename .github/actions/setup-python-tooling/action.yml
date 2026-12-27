@@ -28,6 +28,10 @@ inputs:
     description: Optional uv cache suffix for job isolation
     required: false
     default: "default"
+  use-gcs-cache:
+    description: Prefer same-region GCP GCS cache (langlink-gcs-cache) over GitHub Actions cache when running on GCP runners (main-only write guard)
+    required: false
+    default: "false"
 
 runs:
   using: composite
@@ -43,8 +47,8 @@ runs:
       if: inputs.installer == 'pip'
       with:
         python-version: ${{ inputs.python-version }}
-        cache: pip
-        cache-dependency-path: ${{ inputs.cache-dependency-path }}
+        cache: ${{ inputs.use-gcs-cache == 'true' && '' || 'pip' }}
+        cache-dependency-path: ${{ inputs.use-gcs-cache == 'true' && '' || inputs.cache-dependency-path }}
 
     - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       if: inputs.installer == 'uv'
@@ -55,9 +59,66 @@ runs:
       if: inputs.installer == 'uv'
       with:
         version: ${{ inputs.uv-version }}
+        enable-cache: ${{ inputs.use-gcs-cache != 'true' }}
         cache-suffix: ${{ inputs.cache-suffix }}
 
     - name: Install dependencies
       shell: bash
       working-directory: ${{ inputs.working-directory }}
-      run: ${{ inputs.install-command }}
+      env:
+        USE_GCS_CACHE: ${{ inputs.use-gcs-cache }}
+        INSTALLER: ${{ inputs.installer }}
+        CACHE_DEP_PATH: ${{ inputs.cache-dependency-path }}
+        INSTALL_CMD: ${{ inputs.install-command }}
+      run: |
+        set -euo pipefail
+        if [[ "${USE_GCS_CACHE}" == "true" ]] && command -v langlink-gcs-cache >/dev/null 2>&1; then
+          export LANGLINK_CI_CACHE_BUCKET="${LANGLINK_CI_CACHE_BUCKET:-langlink-ci-cache-us-central1}"
+          if [[ "${INSTALLER}" == "uv" ]]; then
+            CACHE_DIR="${UV_CACHE_DIR:-${HOME}/.cache/uv}"
+          else
+            CACHE_DIR="${PIP_CACHE_DIR:-${HOME}/.cache/pip}"
+          fi
+          LOCK_HASH="$(
+            python3 - "${GITHUB_WORKSPACE}" "${CACHE_DEP_PATH}" <<'PY'
+        import glob, hashlib, pathlib, sys
+        ws = pathlib.Path(sys.argv[1])
+        h = hashlib.sha256()
+        found = []
+        for raw in sys.argv[2].splitlines():
+            pat = raw.strip()
+            if not pat:
+                continue
+            matches = sorted(glob.glob(str(ws / pat), recursive=True))
+            if not matches:
+                matches = sorted(glob.glob(str(pathlib.Path.cwd() / pat), recursive=True))
+            for match in matches:
+                p = pathlib.Path(match)
+                if p.is_file():
+                    found.append(p)
+        if not found:
+            print("default")
+        else:
+            for p in found:
+                try:
+                    rel = str(p.relative_to(ws))
+                except ValueError:
+                    rel = p.name
+                h.update(rel.encode())
+                h.update(b"\0")
+                h.update(p.read_bytes())
+            print(h.hexdigest()[:16])
+        PY
+          )"
+          CACHE_KEY="${INSTALLER}-${GITHUB_REPOSITORY//\//-}-${LOCK_HASH}"
+          GCS_HIT=0
+          if langlink-gcs-cache restore "${CACHE_KEY}" "${CACHE_DIR}"; then
+            GCS_HIT=1
+          fi
+          bash -euo pipefail -c "${INSTALL_CMD}"
+          if [[ "${GITHUB_REF:-}" == "refs/heads/main" && "${GCS_HIT}" -eq 0 && -d "${CACHE_DIR}" ]]; then
+            langlink-gcs-cache save "${CACHE_KEY}" -C "${CACHE_DIR}" . || true
+          fi
+        else
+          bash -euo pipefail -c "${INSTALL_CMD}"
+        fi

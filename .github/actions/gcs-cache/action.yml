@@ -1,0 +1,204 @@
+name: Same-region GCS cache with GHA fallback
+description: >
+  Restore or save pnpm, uv, pip, Playwright, or custom caches using same-region
+  GCP GCS cache (langlink-gcs-cache) on GCP runners, falling back cleanly to
+  actions/cache on non-GCP runners. Enforces main-only writes to prevent PR cache poisoning.
+
+inputs:
+  kind:
+    description: "Cache preset: 'pnpm', 'uv', 'pip', 'playwright', or 'custom'."
+    required: true
+  mode:
+    description: "'restore' (default) or 'save'."
+    required: false
+    default: "restore"
+  key:
+    description: "Cache key (letters, digits, '.', '_', '-'). Required when kind is 'custom' or key-file is empty."
+    required: false
+    default: ""
+  key-file:
+    description: "Optional lockfile/dependency path relative to workspace to derive a deterministic key when 'key' is empty."
+    required: false
+    default: ""
+  path:
+    description: "Directory to restore/save. Required when kind is 'custom'; auto-resolved for presets."
+    required: false
+    default: ""
+  bucket:
+    description: "GCS bucket for langlink-gcs-cache."
+    required: false
+    default: "langlink-ci-cache-us-central1"
+  write-ref:
+    description: "Exact GITHUB_REF allowed to write GCS cache (default refs/heads/main; PRs stay read-only)."
+    required: false
+    default: "refs/heads/main"
+  working-directory:
+    description: "Working directory used when auto-resolving pnpm store or Playwright version."
+    required: false
+    default: "."
+  cache-hit:
+    description: "Optional prior restore cache-hit ('true' skips redundant save uploads)."
+    required: false
+    default: "false"
+  fallback-gha-cache:
+    description: "Fall back to actions/cache when langlink-gcs-cache is unavailable."
+    required: false
+    default: "true"
+
+outputs:
+  cache-hit:
+    description: "'true' if the cache entry was restored."
+    value: ${{ steps.gcs.outputs.cache-hit == 'true' && 'true' || (steps.gha-restore.outputs.cache-hit == 'true' && 'true' || 'false') }}
+  backend:
+    description: "Selected cache backend: 'gcs', 'gha', or 'none'."
+    value: ${{ steps.resolve.outputs.backend }}
+  cache-key:
+    description: "Resolved cache key."
+    value: ${{ steps.resolve.outputs.cache-key }}
+  cache-path:
+    description: "Resolved cache directory path."
+    value: ${{ steps.resolve.outputs.cache-path }}
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve cache target and backend
+      id: resolve
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        INPUT_KIND: ${{ inputs.kind }}
+        INPUT_MODE: ${{ inputs.mode }}
+        INPUT_KEY: ${{ inputs.key }}
+        INPUT_KEY_FILE: ${{ inputs.key-file }}
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_FALLBACK_GHA: ${{ inputs.fallback-gha-cache }}
+      run: |
+        set -euo pipefail
+        case "${INPUT_MODE}" in
+          restore|save) ;;
+          *) echo "::error::Unsupported mode '${INPUT_MODE}' (expected 'restore' or 'save')." >&2; exit 1 ;;
+        esac
+
+        target_path="${INPUT_PATH}"
+        case "${INPUT_KIND}" in
+          pnpm)
+            if [[ -z "${target_path}" ]]; then
+              target_path="$(pnpm store path)"
+            fi
+            ;;
+          uv)
+            target_path="${target_path:-${UV_CACHE_DIR:-${HOME}/.cache/uv}}"
+            ;;
+          pip)
+            target_path="${target_path:-${PIP_CACHE_DIR:-${HOME}/.cache/pip}}"
+            ;;
+          playwright)
+            target_path="${target_path:-${HOME}/.cache/ms-playwright}"
+            ;;
+          custom)
+            if [[ -z "${target_path}" ]]; then
+              echo "::error::'path' input is required when kind is 'custom'." >&2
+              exit 1
+            fi
+            ;;
+          *)
+            echo "::error::Unsupported kind '${INPUT_KIND}'." >&2
+            exit 1
+            ;;
+        esac
+
+        cache_key="${INPUT_KEY}"
+        if [[ -z "${cache_key}" ]]; then
+          repo_slug="${GITHUB_REPOSITORY//\//-}"
+          if [[ "${INPUT_KIND}" == "playwright" ]]; then
+            pw_ver="$(node -p "require('./node_modules/@playwright/test/package.json').version" 2>/dev/null || true)"
+            if [[ -n "${pw_ver}" ]]; then
+              cache_key="playwright-chromium-${pw_ver}"
+            fi
+          fi
+          if [[ -z "${cache_key}" && -n "${INPUT_KEY_FILE}" && -f "${GITHUB_WORKSPACE}/${INPUT_KEY_FILE}" ]]; then
+            lock_hash="$(sha256sum "${GITHUB_WORKSPACE}/${INPUT_KEY_FILE}" | awk '{print substr($1,1,16)}')"
+            cache_key="${INPUT_KIND}-${repo_slug}-${lock_hash}"
+          fi
+          if [[ -z "${cache_key}" ]]; then
+            echo "::error::Could not derive cache key; pass 'key' or an existing 'key-file'." >&2
+            exit 1
+          fi
+        fi
+
+        if [[ ! "${cache_key}" =~ ^[A-Za-z0-9._-]+$ ]]; then
+          echo "::error::Invalid cache key '${cache_key}' (allowed: [A-Za-z0-9._-]+)." >&2
+          exit 1
+        fi
+
+        if command -v langlink-gcs-cache >/dev/null 2>&1; then
+          backend="gcs"
+        elif [[ "${INPUT_FALLBACK_GHA}" == "true" ]]; then
+          backend="gha"
+        else
+          backend="none"
+        fi
+
+        # Prevent read-only /opt/playwright-browsers EACCES and path mismatches on GCP runners.
+        if [[ "${INPUT_KIND}" == "playwright" && "${INPUT_MODE}" == "restore" && "${backend}" != "none" ]]; then
+          echo "PLAYWRIGHT_BROWSERS_PATH=${target_path}" >> "${GITHUB_ENV}"
+        fi
+
+        {
+          echo "backend=${backend}"
+          echo "cache-key=${cache_key}"
+          echo "cache-path=${target_path}"
+        } >> "${GITHUB_OUTPUT}"
+
+    - name: Run GCS cache operation
+      id: gcs
+      if: steps.resolve.outputs.backend == 'gcs'
+      shell: bash
+      env:
+        INPUT_MODE: ${{ inputs.mode }}
+        INPUT_WRITE_REF: ${{ inputs.write-ref }}
+        INPUT_CACHE_HIT: ${{ inputs.cache-hit }}
+        LANGLINK_CI_CACHE_BUCKET: ${{ inputs.bucket }}
+        CACHE_KEY: ${{ steps.resolve.outputs.cache-key }}
+        CACHE_PATH: ${{ steps.resolve.outputs.cache-path }}
+      run: |
+        set -euo pipefail
+        if [[ "${INPUT_MODE}" == "restore" ]]; then
+          if langlink-gcs-cache restore "${CACHE_KEY}" "${CACHE_PATH}"; then
+            echo "cache-hit=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "cache-hit=false" >> "${GITHUB_OUTPUT}"
+          fi
+        else
+          if [[ "${INPUT_CACHE_HIT:-false}" == "true" ]]; then
+            echo "Skipping GCS cache save after restore cache hit."
+            echo "cache-hit=false" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          if [[ "${GITHUB_REF:-}" != "${INPUT_WRITE_REF}" ]]; then
+            echo "Skipping GCS cache save on ref '${GITHUB_REF:-<empty>}' (writes restricted to '${INPUT_WRITE_REF}')."
+            echo "cache-hit=false" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          if [[ -d "${CACHE_PATH}" ]]; then
+            langlink-gcs-cache save "${CACHE_KEY}" -C "${CACHE_PATH}" . || true
+          fi
+          echo "cache-hit=false" >> "${GITHUB_OUTPUT}"
+        fi
+
+    - name: Restore via GitHub Actions cache fallback
+      id: gha-restore
+      if: steps.resolve.outputs.backend == 'gha' && inputs.mode == 'restore'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.resolve.outputs.cache-path }}
+        key: ${{ runner.os }}-${{ steps.resolve.outputs.cache-key }}
+
+    - name: Save via GitHub Actions cache fallback
+      if: steps.resolve.outputs.backend == 'gha' && inputs.mode == 'save' && inputs.cache-hit != 'true' && github.ref == inputs.write-ref
+      continue-on-error: true
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.resolve.outputs.cache-path }}
+        key: ${{ runner.os }}-${{ steps.resolve.outputs.cache-key }}

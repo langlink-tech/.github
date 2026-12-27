@@ -7,6 +7,7 @@ updates:
     directories:
       - /
       - /.github/actions/ci-tree-reuse
+      - /.github/actions/gcs-cache
       - /.github/actions/setup-node-pnpm
       - /.github/actions/setup-python-tooling
     schedule:

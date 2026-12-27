@@ -77,7 +77,7 @@ runs:
             GCS_HIT=1
           fi
           bash -euo pipefail -c "${INSTALL_CMD}"
-          if [[ "${GCS_HIT}" -eq 0 && -d "${STORE_DIR}" ]]; then
+          if [[ "${GITHUB_REF:-}" == "refs/heads/main" && "${GCS_HIT}" -eq 0 && -d "${STORE_DIR}" ]]; then
             langlink-gcs-cache save "${CACHE_KEY}" -C "${STORE_DIR}" . || true
           fi
         else
