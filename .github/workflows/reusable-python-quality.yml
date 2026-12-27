@@ -74,6 +74,11 @@ on:
         required: false
         type: boolean
         default: false
+      use-gcs-cache:
+        description: "Same-region GCS pip/uv cache mode: 'auto' (enable on gcp-* runners), 'true', or 'false'."
+        required: false
+        type: string
+        default: "auto"
 
 permissions:
   contents: read
@@ -247,7 +252,7 @@ jobs:
           tar -xzf "${RUNNER_TEMP}/${archive}" -C "${RUNNER_TEMP}" actionlint
           "${RUNNER_TEMP}/actionlint" "${args[@]}"
 
-      - uses: langlink-tech/.github/.github/actions/setup-python-tooling@be4f67a71a9db35ca52748af9205d57f6684522a # pinned composite dependencies
+      - uses: langlink-tech/.github/.github/actions/setup-python-tooling@fa0cccc0e45613c0a10876afd361a67398533225 # gcs-cache + setup-python split
         with:
           working-directory: ${{ inputs.working-directory }}
           python-version: ${{ inputs.python-version }}
@@ -256,6 +261,7 @@ jobs:
           cache-dependency-path: ${{ inputs.cache-dependency-path }}
           install-command: ${{ inputs.install-command }}
           cache-suffix: quality-bundle
+          use-gcs-cache: ${{ (inputs.use-gcs-cache == 'true' || (inputs.use-gcs-cache == 'auto' && startsWith(inputs.runs-on, 'gcp-'))) && 'true' || 'false' }}
 
       - name: Run lint command
         if: ${{ inputs.lint-command != '' }}
@@ -369,7 +375,7 @@ jobs:
           tar -xzf "${RUNNER_TEMP}/${archive}" -C "${RUNNER_TEMP}" actionlint
           "${RUNNER_TEMP}/actionlint" "${args[@]}"
 
-      - uses: langlink-tech/.github/.github/actions/setup-python-tooling@be4f67a71a9db35ca52748af9205d57f6684522a # pinned composite dependencies
+      - uses: langlink-tech/.github/.github/actions/setup-python-tooling@fa0cccc0e45613c0a10876afd361a67398533225 # gcs-cache + setup-python split
         with:
           working-directory: ${{ inputs.working-directory }}
           python-version: ${{ inputs.python-version }}
@@ -378,6 +384,7 @@ jobs:
           cache-dependency-path: ${{ inputs.cache-dependency-path }}
           install-command: ${{ inputs.install-command }}
           cache-suffix: lint
+          use-gcs-cache: ${{ (inputs.use-gcs-cache == 'true' || (inputs.use-gcs-cache == 'auto' && startsWith(inputs.runs-on, 'gcp-'))) && 'true' || 'false' }}
 
       - name: Run lint command
         working-directory: ${{ inputs.working-directory }}
@@ -392,7 +399,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: langlink-tech/.github/.github/actions/setup-python-tooling@be4f67a71a9db35ca52748af9205d57f6684522a # pinned composite dependencies
+      - uses: langlink-tech/.github/.github/actions/setup-python-tooling@fa0cccc0e45613c0a10876afd361a67398533225 # gcs-cache + setup-python split
         with:
           working-directory: ${{ inputs.working-directory }}
           python-version: ${{ inputs.python-version }}
@@ -401,6 +408,7 @@ jobs:
           cache-dependency-path: ${{ inputs.cache-dependency-path }}
           install-command: ${{ inputs.install-command }}
           cache-suffix: invariants
+          use-gcs-cache: ${{ (inputs.use-gcs-cache == 'true' || (inputs.use-gcs-cache == 'auto' && startsWith(inputs.runs-on, 'gcp-'))) && 'true' || 'false' }}
 
       - name: Run invariant command
         working-directory: ${{ inputs.working-directory }}
@@ -415,7 +423,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: langlink-tech/.github/.github/actions/setup-python-tooling@be4f67a71a9db35ca52748af9205d57f6684522a # pinned composite dependencies
+      - uses: langlink-tech/.github/.github/actions/setup-python-tooling@fa0cccc0e45613c0a10876afd361a67398533225 # gcs-cache + setup-python split
         with:
           working-directory: ${{ inputs.working-directory }}
           python-version: ${{ inputs.python-version }}
@@ -424,6 +432,7 @@ jobs:
           cache-dependency-path: ${{ inputs.cache-dependency-path }}
           install-command: ${{ inputs.install-command }}
           cache-suffix: tests
+          use-gcs-cache: ${{ (inputs.use-gcs-cache == 'true' || (inputs.use-gcs-cache == 'auto' && startsWith(inputs.runs-on, 'gcp-'))) && 'true' || 'false' }}
 
       - name: Run test command
         working-directory: ${{ inputs.working-directory }}

@@ -104,6 +104,11 @@ on:
         required: false
         type: string
         default: .output
+      use-gcs-cache:
+        description: "Same-region GCS pnpm cache mode: 'auto' (enable on gcp-* runners for pnpm), 'true', or 'false'."
+        required: false
+        type: string
+        default: "auto"
 
 permissions:
   contents: read
@@ -281,7 +286,7 @@ jobs:
           tar -xzf "${RUNNER_TEMP}/${archive}" -C "${RUNNER_TEMP}" actionlint
           "${RUNNER_TEMP}/actionlint" "${args[@]}"
 
-      - uses: langlink-tech/.github/.github/actions/setup-node-pnpm@b5bffbcb2360ae5436ba619fb7a342d260435799 # packages-read install token
+      - uses: langlink-tech/.github/.github/actions/setup-node-pnpm@fa0cccc0e45613c0a10876afd361a67398533225 # gcs-cache + setup-node split
         with:
           working-directory: ${{ inputs.working-directory }}
           node-version: ${{ inputs.node-version }}
@@ -289,6 +294,7 @@ jobs:
           package-manager-version: ${{ inputs.package-manager-version }}
           cache-dependency-path: ${{ inputs.cache-dependency-path }}
           install-command: ${{ inputs.install-command }}
+          use-gcs-cache: ${{ (inputs.use-gcs-cache == 'true' || (inputs.use-gcs-cache == 'auto' && inputs.package-manager == 'pnpm' && startsWith(inputs.runs-on, 'gcp-'))) && 'true' || 'false' }}
 
       - name: Run lint command
         if: ${{ inputs.lint-command != '' }}
@@ -407,7 +413,7 @@ jobs:
           tar -xzf "${RUNNER_TEMP}/${archive}" -C "${RUNNER_TEMP}" actionlint
           "${RUNNER_TEMP}/actionlint" "${args[@]}"
 
-      - uses: langlink-tech/.github/.github/actions/setup-node-pnpm@b5bffbcb2360ae5436ba619fb7a342d260435799 # packages-read install token
+      - uses: langlink-tech/.github/.github/actions/setup-node-pnpm@fa0cccc0e45613c0a10876afd361a67398533225 # gcs-cache + setup-node split
         with:
           working-directory: ${{ inputs.working-directory }}
           node-version: ${{ inputs.node-version }}
@@ -415,6 +421,7 @@ jobs:
           package-manager-version: ${{ inputs.package-manager-version }}
           cache-dependency-path: ${{ inputs.cache-dependency-path }}
           install-command: ${{ inputs.install-command }}
+          use-gcs-cache: ${{ (inputs.use-gcs-cache == 'true' || (inputs.use-gcs-cache == 'auto' && inputs.package-manager == 'pnpm' && startsWith(inputs.runs-on, 'gcp-'))) && 'true' || 'false' }}
 
       - name: Run lint command
         if: ${{ inputs.lint-command != '' }}
@@ -451,7 +458,7 @@ jobs:
           persist-credentials: false
         if: ${{ inputs.combine-static-checks != true }}
 
-      - uses: langlink-tech/.github/.github/actions/setup-node-pnpm@b5bffbcb2360ae5436ba619fb7a342d260435799 # packages-read install token
+      - uses: langlink-tech/.github/.github/actions/setup-node-pnpm@fa0cccc0e45613c0a10876afd361a67398533225 # gcs-cache + setup-node split
         if: ${{ inputs.combine-static-checks != true }}
         with:
           working-directory: ${{ inputs.working-directory }}
@@ -460,6 +467,7 @@ jobs:
           package-manager-version: ${{ inputs.package-manager-version }}
           cache-dependency-path: ${{ inputs.cache-dependency-path }}
           install-command: ${{ inputs.install-command }}
+          use-gcs-cache: ${{ (inputs.use-gcs-cache == 'true' || (inputs.use-gcs-cache == 'auto' && inputs.package-manager == 'pnpm' && startsWith(inputs.runs-on, 'gcp-'))) && 'true' || 'false' }}
 
       - name: Run lint command
         if: ${{ inputs.combine-static-checks != true }}
@@ -491,7 +499,7 @@ jobs:
           persist-credentials: false
         if: ${{ inputs.combine-static-checks != true }}
 
-      - uses: langlink-tech/.github/.github/actions/setup-node-pnpm@b5bffbcb2360ae5436ba619fb7a342d260435799 # packages-read install token
+      - uses: langlink-tech/.github/.github/actions/setup-node-pnpm@fa0cccc0e45613c0a10876afd361a67398533225 # gcs-cache + setup-node split
         if: ${{ inputs.combine-static-checks != true }}
         with:
           working-directory: ${{ inputs.working-directory }}
@@ -500,6 +508,7 @@ jobs:
           package-manager-version: ${{ inputs.package-manager-version }}
           cache-dependency-path: ${{ inputs.cache-dependency-path }}
           install-command: ${{ inputs.install-command }}
+          use-gcs-cache: ${{ (inputs.use-gcs-cache == 'true' || (inputs.use-gcs-cache == 'auto' && inputs.package-manager == 'pnpm' && startsWith(inputs.runs-on, 'gcp-'))) && 'true' || 'false' }}
 
       - name: Run typecheck command
         if: ${{ inputs.combine-static-checks != true }}
@@ -521,7 +530,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: langlink-tech/.github/.github/actions/setup-node-pnpm@b5bffbcb2360ae5436ba619fb7a342d260435799 # packages-read install token
+      - uses: langlink-tech/.github/.github/actions/setup-node-pnpm@fa0cccc0e45613c0a10876afd361a67398533225 # gcs-cache + setup-node split
         with:
           working-directory: ${{ inputs.working-directory }}
           node-version: ${{ inputs.node-version }}
@@ -529,6 +538,7 @@ jobs:
           package-manager-version: ${{ inputs.package-manager-version }}
           cache-dependency-path: ${{ inputs.cache-dependency-path }}
           install-command: ${{ inputs.install-command }}
+          use-gcs-cache: ${{ (inputs.use-gcs-cache == 'true' || (inputs.use-gcs-cache == 'auto' && inputs.package-manager == 'pnpm' && startsWith(inputs.runs-on, 'gcp-'))) && 'true' || 'false' }}
 
       - name: Run test command
         working-directory: ${{ inputs.working-directory }}
@@ -543,7 +553,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: langlink-tech/.github/.github/actions/setup-node-pnpm@b5bffbcb2360ae5436ba619fb7a342d260435799 # packages-read install token
+      - uses: langlink-tech/.github/.github/actions/setup-node-pnpm@fa0cccc0e45613c0a10876afd361a67398533225 # gcs-cache + setup-node split
         with:
           working-directory: ${{ inputs.working-directory }}
           node-version: ${{ inputs.node-version }}
@@ -551,6 +561,7 @@ jobs:
           package-manager-version: ${{ inputs.package-manager-version }}
           cache-dependency-path: ${{ inputs.cache-dependency-path }}
           install-command: ${{ inputs.install-command }}
+          use-gcs-cache: ${{ (inputs.use-gcs-cache == 'true' || (inputs.use-gcs-cache == 'auto' && inputs.package-manager == 'pnpm' && startsWith(inputs.runs-on, 'gcp-'))) && 'true' || 'false' }}
 
       - name: Run build command
         working-directory: ${{ inputs.working-directory }}

@@ -30,3 +30,17 @@ test("reusable Python quality supports single-job bundle and pre-baked actionlin
   assert.match(workflow, /^  quality-bundle:\n    if: \$\{\{ inputs\.single-job \}\}/m);
   assert.match(workflow, /\/opt\/actionlint\/version/);
 });
+
+test("reusable Python quality wires setup-python-tooling with auto GCP GCS cache", () => {
+  const input = workflow.match(/      use-gcs-cache:\n(?:        .*\n)+/);
+  assert.ok(input);
+  assert.match(input[0], /type: string/);
+  assert.match(input[0], /default: "auto"/);
+  const setupCalls = workflow.match(/setup-python-tooling@fa0cccc0e45613c0a10876afd361a67398533225/g) || [];
+  assert.equal(setupCalls.length, 4);
+  const gcsExprs =
+    workflow.match(
+      /use-gcs-cache: \$\{\{ \(inputs\.use-gcs-cache == 'true' \|\| \(inputs\.use-gcs-cache == 'auto' && startsWith\(inputs\.runs-on, 'gcp-'\)\)\) && 'true' \|\| 'false' \}\}/g,
+    ) || [];
+  assert.equal(gcsExprs.length, 4);
+});
