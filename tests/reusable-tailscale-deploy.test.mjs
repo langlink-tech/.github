@@ -355,13 +355,15 @@ test("Agent deployments prove ownership without exporting or replacing the env f
   const start = run.indexOf("# Verify Agent ownership");
   const end = run.indexOf('export ENV_FILE="${ENV_FILE}"', start);
   assert.ok(start > 0 && start < run.indexOf("git fetch --tags") && end > start);
-  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "agent-check-")));
+  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'agent-"check-')));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const target = path.join(dir, ".env");
   const config = path.join(dir, "agent.yaml");
   const trace = path.join(dir, "operations");
-  const configPath = "/etc/infisical/agent/agent.yaml";
-  const script = run.slice(start, end).replaceAll(configPath, config);
+  // Keep the temporary path out of executable source, even if it contains quotes.
+  const configPath = 'Path("/etc/infisical/agent/agent.yaml")';
+  assert.ok(run.slice(start, end).includes(configPath));
+  const script = run.slice(start, end).replace(configPath, 'Path.cwd() / "agent.yaml"');
   function stub(name, body) {
     writeFileSync(path.join(dir, name), "#!/bin/bash\nset -eu\n" + body + "\n", { mode: 0o700 });
   }
@@ -397,8 +399,8 @@ test("Agent deployments prove ownership without exporting or replacing the env f
       GHCR_TOKEN: "mock", APP_IMAGE: "offline", TRACE: trace, UNIT_CONFIG: config,
       ACTIVE: "yes", TRACKED: "no", LATE: "no", ...options,
     };
-    const invoke = () => execFileSync("bash", ["-euo", "pipefail", "-c", script], {
-      cwd: dir, env, stdio: "pipe", encoding: "utf8",
+    const invoke = () => execFileSync("bash", ["-euo", "pipefail", "-s"], {
+      cwd: dir, env, input: script, stdio: "pipe", encoding: "utf8",
     });
     if (ok) {
       assert.doesNotMatch(invoke(), /SYNTHETIC|PRIVATE_MARKER/);
