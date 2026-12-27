@@ -24,11 +24,15 @@ function extractStepRun(yaml, stepName) {
     .join("\n");
 }
 
-test("setup-node-pnpm and setup-python-tooling enforce main-only GCS cache writes", () => {
-  assert.match(setupNodeYml, /GITHUB_REF:-.*== "refs\/heads\/main".*GCS_HIT.*-eq 0/);
+test("setup-node-pnpm and setup-python-tooling enforce push-only main GCS cache writes and avoid falsy empty-string ternary", () => {
+  assert.match(setupNodeYml, /GITHUB_EVENT_NAME:-.*== "push".*GITHUB_REF:-.*== "refs\/heads\/main".*GITHUB_HEAD_REF:-.*GCS_HIT.*-eq 0/);
+  assert.doesNotMatch(setupNodeYml, /use-gcs-cache == 'true' && '' \|\|/);
   assert.match(setupPythonYml, /use-gcs-cache:/);
-  assert.match(setupPythonYml, /GITHUB_REF:-.*== "refs\/heads\/main".*GCS_HIT.*-eq 0/);
+  assert.match(setupPythonYml, /GITHUB_EVENT_NAME:-.*== "push".*GITHUB_REF:-.*== "refs\/heads\/main".*GITHUB_HEAD_REF:-.*GCS_HIT.*-eq 0/);
+  assert.doesNotMatch(setupPythonYml, /use-gcs-cache == 'true' && '' \|\|/);
   assert.match(setupPythonYml, /enable-cache: \$\{\{ inputs\.use-gcs-cache != 'true' \}\}/);
+  assert.doesNotMatch(actionYml, /^\s*write-ref:/m);
+  assert.match(actionYml, /github\.event_name == 'push' && github\.ref == 'refs\/heads\/main' && github\.head_ref == ''/);
 });
 
 test("gcs-cache resolve selects gcs backend, derives lockfile key, and exports PLAYWRIGHT_BROWSERS_PATH for playwright", () => {
@@ -97,34 +101,36 @@ test("gcs-cache blocks save on pull_request refs and allows save on refs/heads/m
     writeFileSync(ghOut, "");
     const script = extractStepRun(actionYml, "Run GCS cache operation");
 
-    // 1) PR ref must NOT invoke langlink-gcs-cache save
-    const prRes = spawnSync("bash", ["-c", script], {
+    // 1) pull_request_target with GITHUB_REF=refs/heads/main MUST NOT invoke save
+    const prTargetRes = spawnSync("bash", ["-c", script], {
       env: {
         ...process.env,
         PATH: `${binDir}:${process.env.PATH}`,
-        GITHUB_REF: "refs/pull/42/merge",
+        GITHUB_EVENT_NAME: "pull_request_target",
+        GITHUB_REF: "refs/heads/main",
+        GITHUB_HEAD_REF: "fork-branch",
         GITHUB_OUTPUT: ghOut,
         INPUT_MODE: "save",
-        INPUT_WRITE_REF: "refs/heads/main",
         LANGLINK_CI_CACHE_BUCKET: "langlink-ci-cache-us-central1",
         CACHE_KEY: "pnpm-sample-12345678",
         CACHE_PATH: cacheDir,
       },
       encoding: "utf8",
     });
-    assert.equal(prRes.status, 0, prRes.stderr);
-    assert.match(prRes.stdout, /Skipping GCS cache save/);
+    assert.equal(prTargetRes.status, 0, prTargetRes.stderr);
+    assert.match(prTargetRes.stdout, /Skipping GCS cache save/);
     assert.throws(() => readFileSync(callLog, "utf8"));
 
-    // 2) main ref with cache-hit=true must skip redundant save
+    // 2) push on refs/heads/main with cache-hit=true must skip redundant save
     const hitRes = spawnSync("bash", ["-c", script], {
       env: {
         ...process.env,
         PATH: `${binDir}:${process.env.PATH}`,
+        GITHUB_EVENT_NAME: "push",
         GITHUB_REF: "refs/heads/main",
+        GITHUB_HEAD_REF: "",
         GITHUB_OUTPUT: ghOut,
         INPUT_MODE: "save",
-        INPUT_WRITE_REF: "refs/heads/main",
         INPUT_CACHE_HIT: "true",
         LANGLINK_CI_CACHE_BUCKET: "langlink-ci-cache-us-central1",
         CACHE_KEY: "pnpm-sample-12345678",
@@ -136,15 +142,16 @@ test("gcs-cache blocks save on pull_request refs and allows save on refs/heads/m
     assert.match(hitRes.stdout, /Skipping GCS cache save after restore cache hit/);
     assert.throws(() => readFileSync(callLog, "utf8"));
 
-    // 3) main ref with cache miss MUST invoke langlink-gcs-cache save
+    // 3) push on refs/heads/main with cache miss MUST invoke langlink-gcs-cache save
     const mainRes = spawnSync("bash", ["-c", script], {
       env: {
         ...process.env,
         PATH: `${binDir}:${process.env.PATH}`,
+        GITHUB_EVENT_NAME: "push",
         GITHUB_REF: "refs/heads/main",
+        GITHUB_HEAD_REF: "",
         GITHUB_OUTPUT: ghOut,
         INPUT_MODE: "save",
-        INPUT_WRITE_REF: "refs/heads/main",
         LANGLINK_CI_CACHE_BUCKET: "langlink-ci-cache-us-central1",
         CACHE_KEY: "pnpm-sample-12345678",
         CACHE_PATH: cacheDir,

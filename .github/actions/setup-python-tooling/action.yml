@@ -44,11 +44,16 @@ runs:
         exit 1
 
     - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-      if: inputs.installer == 'pip'
+      if: inputs.installer == 'pip' && inputs.use-gcs-cache != 'true'
       with:
         python-version: ${{ inputs.python-version }}
-        cache: ${{ inputs.use-gcs-cache == 'true' && '' || 'pip' }}
-        cache-dependency-path: ${{ inputs.use-gcs-cache == 'true' && '' || inputs.cache-dependency-path }}
+        cache: pip
+        cache-dependency-path: ${{ inputs.cache-dependency-path }}
+
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      if: inputs.installer == 'pip' && inputs.use-gcs-cache == 'true'
+      with:
+        python-version: ${{ inputs.python-version }}
 
     - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       if: inputs.installer == 'uv'
@@ -116,7 +121,7 @@ runs:
             GCS_HIT=1
           fi
           bash -euo pipefail -c "${INSTALL_CMD}"
-          if [[ "${GITHUB_REF:-}" == "refs/heads/main" && "${GCS_HIT}" -eq 0 && -d "${CACHE_DIR}" ]]; then
+          if [[ "${GITHUB_EVENT_NAME:-}" == "push" && "${GITHUB_REF:-}" == "refs/heads/main" && -z "${GITHUB_HEAD_REF:-}" && "${GCS_HIT}" -eq 0 && -d "${CACHE_DIR}" ]]; then
             langlink-gcs-cache save "${CACHE_KEY}" -C "${CACHE_DIR}" . || true
           fi
         else

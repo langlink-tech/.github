@@ -28,10 +28,6 @@ inputs:
     description: "GCS bucket for langlink-gcs-cache."
     required: false
     default: "langlink-ci-cache-us-central1"
-  write-ref:
-    description: "Exact GITHUB_REF allowed to write GCS cache (default refs/heads/main; PRs stay read-only)."
-    required: false
-    default: "refs/heads/main"
   working-directory:
     description: "Working directory used when auto-resolving pnpm store or Playwright version."
     required: false
@@ -157,7 +153,6 @@ runs:
       shell: bash
       env:
         INPUT_MODE: ${{ inputs.mode }}
-        INPUT_WRITE_REF: ${{ inputs.write-ref }}
         INPUT_CACHE_HIT: ${{ inputs.cache-hit }}
         LANGLINK_CI_CACHE_BUCKET: ${{ inputs.bucket }}
         CACHE_KEY: ${{ steps.resolve.outputs.cache-key }}
@@ -176,8 +171,8 @@ runs:
             echo "cache-hit=false" >> "${GITHUB_OUTPUT}"
             exit 0
           fi
-          if [[ "${GITHUB_REF:-}" != "${INPUT_WRITE_REF}" ]]; then
-            echo "Skipping GCS cache save on ref '${GITHUB_REF:-<empty>}' (writes restricted to '${INPUT_WRITE_REF}')."
+          if [[ "${GITHUB_EVENT_NAME:-}" != "push" || "${GITHUB_REF:-}" != "refs/heads/main" || -n "${GITHUB_HEAD_REF:-}" ]]; then
+            echo "Skipping GCS cache save (event='${GITHUB_EVENT_NAME:-<empty>}', ref='${GITHUB_REF:-<empty>}'; writes restricted to push on refs/heads/main)."
             echo "cache-hit=false" >> "${GITHUB_OUTPUT}"
             exit 0
           fi
@@ -196,7 +191,7 @@ runs:
         key: ${{ runner.os }}-${{ steps.resolve.outputs.cache-key }}
 
     - name: Save via GitHub Actions cache fallback
-      if: steps.resolve.outputs.backend == 'gha' && inputs.mode == 'save' && inputs.cache-hit != 'true' && github.ref == inputs.write-ref
+      if: steps.resolve.outputs.backend == 'gha' && inputs.mode == 'save' && inputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.head_ref == ''
       continue-on-error: true
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
