@@ -1,10 +1,9 @@
 # Reusable Quality Workflows
 
-Four reusable `workflow_call` entrypoints live under `.github/workflows/`:
+Three reusable `workflow_call` entrypoints live under `.github/workflows/`:
 - `reusable-node-quality.yml`
 - `reusable-python-quality.yml`
 - `reusable-secret-scan.yml`
-- `reusable-remote-image-build.yml` (see `docs/reusable-remote-image-build.md`)
 
 Pin callers to a reviewed immutable SHA (see `README.md` for current pins; keep the prior SHA callable for at least 14 days after a new tag, and give any emergency `@main` fallback an expiry date in the `governance` caller matrix).
 

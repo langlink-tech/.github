@@ -4,7 +4,7 @@ Default GitHub community health files, reusable workflows, shared actions, and e
 
 Contents:
 - Issue forms (`.github/ISSUE_TEMPLATE/`), PR template (`.github/pull_request_template.md`), and labels (`.github/labels.json`)
-- Reusable workflows (`.github/workflows/`) — see `docs/reusable-quality-workflows.md` and `docs/reusable-remote-image-build.md`
+- Reusable workflows (`.github/workflows/`) — see `docs/reusable-quality-workflows.md`
 - Shared setup & CI actions (`.github/actions/`) — see `docs/ci-tree-reuse.md`
 - Entrypoint templates (`templates/engineering-entry-standardization/`) — see `docs/engineering-entry-standardization.md`
 - Repository contract (`docs/repo-contract.md`), CI efficiency (`docs/cicd-efficiency.md`), review disposition (`docs/review-thread-disposition.md`), and `workflow_run` hygiene (`docs/workflow-run-hygiene.md`)
