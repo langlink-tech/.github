@@ -13,7 +13,7 @@ on:
         type: string
         default: ""
       env_sync_mode:
-        description: Use infisical-export, infisical-agent (verified host-managed Compose), or legacy existing-file.
+        description: Use infisical-export, infisical-agent (verified host-managed Compose), infisical-agent-tmpfs (verified RAM-only tmpfs JSON managed by Infisical Agent), or legacy existing-file.
         required: false
         type: string
         default: infisical-export
@@ -158,7 +158,7 @@ jobs:
 
           # 4. Validate env_sync_mode and env_file
           case "${INPUT_ENV_SYNC_MODE}" in
-            infisical-export|existing-file) ;;
+            infisical-export|infisical-agent-tmpfs|existing-file) ;;
             infisical-agent)
               if [ -n "${INPUT_DEPLOY_SCRIPT}" ]; then
                 echo "::error::infisical-agent requires Compose without deploy_script" >&2
@@ -166,7 +166,7 @@ jobs:
               fi
               ;;
             *)
-              echo "::error::env_sync_mode must be 'infisical-export', 'infisical-agent' or 'existing-file'"
+              echo "::error::env_sync_mode must be 'infisical-export', 'infisical-agent', 'infisical-agent-tmpfs' or 'existing-file'"
               exit 1
               ;;
           esac
@@ -424,6 +424,7 @@ jobs:
 
           # Pass GHCR_TOKEN and deploy params via stdin only (never via ssh argv / env)
           {
+            printf 'REPO_NAME=%q\n' "${REPO_NAME}"
             printf 'DEPLOY_DIR=%q\n' "${DEPLOY_DIR}"
             printf 'DEPLOY_SHA=%q\n' "${DEPLOY_SHA}"
             printf 'TARGET_BRANCH=%q\n' "${TARGET_BRANCH}"
@@ -489,8 +490,93 @@ jobs:
             fi
           }
 
+          verify_agent_tmpfs_env() {
+            local raw_path="/run/infisical-agent/.raw/${REPO_NAME}.env"
+            local json_path="/run/infisical-agent/${REPO_NAME}/app.json"
+            if ! systemctl is-active --quiet infisical-agent.service ||
+               ! python3 -I -B - "${raw_path}" "${json_path}" <<'PY'
+          import json
+          import os
+          import stat
+          import subprocess
+          import sys
+          from pathlib import Path
+
+
+          def private_file(path):
+              info = path.lstat()
+              return (stat.S_ISREG(info.st_mode) and stat.S_IMODE(info.st_mode) == 0o600
+                      and info.st_uid == os.geteuid() and info.st_nlink == 1 and info.st_size > 0
+                      and path.resolve(strict=True) == path)
+
+
+          def readable_secret_json(path):
+              info = path.lstat()
+              mode = stat.S_IMODE(info.st_mode)
+              return (stat.S_ISREG(info.st_mode) and (mode & 0o127) == 0
+                      and info.st_uid == os.geteuid() and info.st_nlink == 1 and info.st_size > 0
+                      and path.resolve(strict=True) == path)
+
+
+          def is_tmpfs_mounted(path):
+              mounts = Path("/proc/mounts")
+              if not mounts.exists():
+                  return True
+              target = str(path)
+              best_len = -1
+              best_fstype = ""
+              for line in mounts.read_text(encoding="utf-8").splitlines():
+                  parts = line.split()
+                  if len(parts) < 3:
+                      continue
+                  mp, fstype = parts[1], parts[2]
+                  if target == mp or (mp == "/" and target.startswith("/")) or target.startswith(mp.rstrip("/") + "/"):
+                      if len(mp) > best_len:
+                          best_len = len(mp)
+                          best_fstype = fstype
+              return best_fstype == "tmpfs"
+
+
+          def managed_tmpfs(raw_path, json_path):
+              import yaml
+
+              config = Path("/etc/infisical/agent/agent.yaml")
+              if not private_file(config) or not private_file(raw_path) or not readable_secret_json(json_path):
+                  return False
+              if str(json_path).startswith("/run/infisical-agent/") and not is_tmpfs_mounted(json_path):
+                  return False
+              command = subprocess.check_output(
+                  ["systemctl", "show", "--property=ExecStart", "--value", "infisical-agent.service"],
+                  text=True, stderr=subprocess.DEVNULL, timeout=10,
+              )
+              args = command.partition("argv[]=")[2].split(" ;", 1)[0].split()
+              if not args or Path(args[0]).name != "infisical" or args[1:5] != ["agent", "start", "--config", str(config)]:
+                  return False
+              templates = yaml.safe_load(config.read_bytes())["templates"]
+              entries = [t for t in templates if t["destination-path"] == str(raw_path)]
+              if not (len(entries) == 1 and entries[0]["config"]["file-permission"] == "0600"
+                      and bool(entries[0]["template-content"].strip())):
+                  return False
+              parsed = json.loads(json_path.read_text(encoding="utf-8"))
+              return isinstance(parsed, dict) and len(parsed) > 0
+
+
+          try:
+              sys.exit(0 if managed_tmpfs(Path(sys.argv[1]), Path(sys.argv[2])) else 1)
+          except Exception:
+              # Parser errors can include lines of secret or host config files.
+              sys.exit(1)
+          PY
+            then
+              echo "Cannot verify Infisical Agent tmpfs service, managed destination or private permissions" >&2
+              return 1
+            fi
+          }
+
           if [ "${ENV_SYNC_MODE}" = "infisical-agent" ]; then
             verify_agent_env
+          elif [ "${ENV_SYNC_MODE}" = "infisical-agent-tmpfs" ]; then
+            verify_agent_tmpfs_env
           fi
 
           ENV_TMP_FILE=""
@@ -526,7 +612,7 @@ jobs:
           git merge-base --is-ancestor "${DEPLOY_SHA}" "origin/${TARGET_BRANCH}"
 
           # A checkout must not remove or overwrite a file managed by the Agent.
-          if [ "${ENV_SYNC_MODE}" = "infisical-agent" ]; then
+          if [ "${ENV_SYNC_MODE}" = "infisical-agent" ] || [ "${ENV_SYNC_MODE}" = "infisical-agent-tmpfs" ]; then
             for rev in HEAD "${DEPLOY_SHA}"; do
               managed_path="$(git ls-tree --name-only "${rev}" -- "${ENV_FILE}")"
               if [ -n "${managed_path}" ]; then
@@ -595,6 +681,9 @@ jobs:
           else
             if [ "${ENV_SYNC_MODE}" = "infisical-agent" ]; then
               verify_agent_env
+            elif [ "${ENV_SYNC_MODE}" = "infisical-agent-tmpfs" ]; then
+              verify_agent_tmpfs_env
+              export SECRETS_JSON_FILE="/run/infisical-agent/${REPO_NAME}/app.json"
             fi
             if [ ! -s "${ENV_TARGET_FILE}" ]; then
               echo "Refusing to deploy in existing-file mode: ${ENV_FILE} is missing or empty" >&2
