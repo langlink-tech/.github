@@ -469,10 +469,14 @@ test("Agent tmpfs deployments verify private raw template, strict JSON, and expo
   writeFileSync(rawPath, 'API_KEY="synthetic_marker"\n', { mode: 0o600 });
   writeFileSync(jsonPath, JSON.stringify({ API_KEY: "synthetic_marker" }), { mode: 0o640 });
 
+  const mountsFile = path.join(dir, "mounts");
+  writeFileSync(mountsFile, `tmpfs ${dir} tmpfs rw,nosuid,nodev 0 0\n`, { mode: 0o600 });
   const configPath = 'Path("/etc/infisical/agent/agent.yaml")';
+  const mountsPath = 'Path("/proc/mounts")';
   const script = run
     .slice(start, end)
     .replaceAll(configPath, 'Path.cwd() / "agent.yaml"')
+    .replaceAll(mountsPath, 'Path.cwd() / "mounts"')
     .replaceAll("/run/infisical-agent", dir)
     + '\nprintf "SECRETS_JSON_FILE=%s\\n" "${SECRETS_JSON_FILE:-}"\n';
 
@@ -482,7 +486,7 @@ test("Agent tmpfs deployments verify private raw template, strict JSON, and expo
   stub("systemctl", [
     'if [ "$1" = is-active ]; then test "$ACTIVE" = yes; exit; fi',
     'test "$1" = show',
-    'echo "argv[]=/usr/bin/infisical agent start --config $UNIT_CONFIG --telemetry=false ;"',
+    'echo "argv[]=/usr/bin/infisical agent start --config $UNIT_CONFIG ${UNIT_EXTRA:---log-format plain --telemetry=false} ;"',
   ].join("\n"));
   stub("git", [
     'echo "git $1" >> "$TRACE"',
@@ -541,12 +545,22 @@ test("Agent tmpfs deployments verify private raw template, strict JSON, and expo
   check({ ok: true });
   check({ options: { ACTIVE: "no" } });
   check({ options: { TRACKED: "HEAD" } });
+  check({ options: { UNIT_EXTRA: "--config /tmp/override.yaml" } });
   chmodSync(rawPath, 0o644);
   check();
   chmodSync(rawPath, 0o600);
   chmodSync(jsonPath, 0o644);
   check();
+  chmodSync(jsonPath, 0o650);
+  check();
   chmodSync(jsonPath, 0o640);
+  // Fail closed when /proc/mounts is absent.
+  rmSync(mountsFile);
+  check();
+  // Fail closed when .raw is backed by persistent storage even if JSON dir is tmpfs.
+  writeFileSync(mountsFile, `tmpfs ${dir} tmpfs rw 0 0\n/dev/vda1 ${rawDir} ext4 rw 0 0\n`, { mode: 0o600 });
+  check();
+  writeFileSync(mountsFile, `tmpfs ${dir} tmpfs rw,nosuid,nodev 0 0\n`, { mode: 0o600 });
   writeFileSync(jsonPath, '{"API_KEY":"synthetic_marker"', { mode: 0o640 });
   check();
   writeFileSync(jsonPath, "{}", { mode: 0o640 });

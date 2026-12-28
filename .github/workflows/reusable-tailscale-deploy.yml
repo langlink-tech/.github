@@ -513,7 +513,7 @@ jobs:
           def readable_secret_json(path):
               info = path.lstat()
               mode = stat.S_IMODE(info.st_mode)
-              return (stat.S_ISREG(info.st_mode) and (mode & 0o127) == 0
+              return (stat.S_ISREG(info.st_mode) and mode in (0o600, 0o640)
                       and info.st_uid == os.geteuid() and info.st_nlink == 1 and info.st_size > 0
                       and path.resolve(strict=True) == path)
 
@@ -521,7 +521,7 @@ jobs:
           def is_tmpfs_mounted(path):
               mounts = Path("/proc/mounts")
               if not mounts.exists():
-                  return True
+                  return False
               target = str(path)
               best_len = -1
               best_fstype = ""
@@ -537,20 +537,36 @@ jobs:
               return best_fstype == "tmpfs"
 
 
+          def valid_exec_start(args, config):
+              if not args or Path(args[0]).name != "infisical" or args[1:5] != ["agent", "start", "--config", str(config)]:
+                  return False
+              allowed_exact = {"--telemetry=false", "--log-format=plain", "--log-format=json"}
+              i = 5
+              while i < len(args):
+                  tok = args[i]
+                  if tok in allowed_exact:
+                      i += 1
+                  elif tok == "--log-format" and i + 1 < len(args) and args[i + 1] in ("plain", "json"):
+                      i += 2
+                  else:
+                      return False
+              return True
+
+
           def managed_tmpfs(raw_path, json_path):
               import yaml
 
               config = Path("/etc/infisical/agent/agent.yaml")
               if not private_file(config) or not private_file(raw_path) or not readable_secret_json(json_path):
                   return False
-              if str(json_path).startswith("/run/infisical-agent/") and not is_tmpfs_mounted(json_path):
+              if not is_tmpfs_mounted(raw_path) or not is_tmpfs_mounted(json_path):
                   return False
               command = subprocess.check_output(
                   ["systemctl", "show", "--property=ExecStart", "--value", "infisical-agent.service"],
                   text=True, stderr=subprocess.DEVNULL, timeout=10,
               )
               args = command.partition("argv[]=")[2].split(" ;", 1)[0].split()
-              if not args or Path(args[0]).name != "infisical" or args[1:5] != ["agent", "start", "--config", str(config)]:
+              if not valid_exec_start(args, config):
                   return False
               templates = yaml.safe_load(config.read_bytes())["templates"]
               entries = [t for t in templates if t["destination-path"] == str(raw_path)]
