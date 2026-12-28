@@ -69,7 +69,7 @@ on:
         type: boolean
         default: true
       secret_scan_mode:
-        description: "Secret scan scope: 'pr-diff' (default for pull_request; full history on non-PR/merge_group) or 'full'."
+        description: "Secret scan scope: 'pr-diff' (default for pull_request and merge_group; full history on other events) or 'full'."
         required: false
         type: string
         default: "pr-diff"
@@ -581,8 +581,8 @@ jobs:
           SCAN_EXIT_CODE: ${{ inputs.secret_scan_blocking && 1 || 0 }}
           SCAN_MODE: ${{ inputs.secret_scan_mode }}
           EVENT_NAME: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
         run: |
           set -euo pipefail
           mkdir -p reports/security
@@ -598,12 +598,12 @@ jobs:
                 --exit-code "${SCAN_EXIT_CODE}"
               ;;
             pr-diff)
-              if [[ "${EVENT_NAME}" == "pull_request" ]]; then
+              if [[ "${EVENT_NAME}" == "pull_request" || "${EVENT_NAME}" == "merge_group" ]]; then
                 if [[ ! "${BASE_SHA}" =~ ^[0-9a-f]{40}$ ]] \
                   || [[ ! "${HEAD_SHA}" =~ ^[0-9a-f]{40}$ ]] \
                   || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null \
                   || ! git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null; then
-                  echo "::error::pr-diff mode requires valid, locally reachable pull_request base/head SHAs" >&2
+                  echo "::error::pr-diff mode requires valid, locally reachable pull_request/merge_group base/head SHAs" >&2
                   exit 1
                 fi
                 infisical scan \

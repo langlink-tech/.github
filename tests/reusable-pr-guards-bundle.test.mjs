@@ -38,6 +38,10 @@ test("reusable-pr-guards-bundle consolidates all 4 PR guards into one ubuntu-sli
   assert.match(bundleWf, /- name: Check repository conformance baseline/);
   assert.match(bundleWf, /- name: Run redacted secret scan/);
   assert.equal((bundleWf.match(/^  [a-z-]+:\n/gm) || []).length, 2, "expected only tag-format and pr-guards jobs");
+  assert.match(bundleWf, /BASE_SHA: \$\{\{ github\.event\.pull_request\.base\.sha \|\| github\.event\.merge_group\.base_sha \}\}/);
+  assert.match(bundleWf, /HEAD_SHA: \$\{\{ github\.event\.pull_request\.head\.sha \|\| github\.event\.merge_group\.head_sha \}\}/);
+  assert.match(bundleWf, /if \[\[ "\$\{EVENT_NAME\}" == "pull_request" \|\| "\$\{EVENT_NAME\}" == "merge_group" \]\]; then/);
+  assert.match(bundleWf, /pr-diff mode requires valid, locally reachable pull_request\/merge_group base\/head SHAs/);
 });
 
 test("deploy-missing-concurrency enforces lock on deploy/publish/release while exempting reusable-tailscale-deploy callers", () => {
