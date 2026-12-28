@@ -1,0 +1,146 @@
+name: Same-region GCP Artifact Registry BuildKit cache with fallback
+description: >
+  Authenticate to a same-region Artifact Registry BuildKit cache repository when
+  running on configured GCP runners (via langlink-ar-login and LANGLINK_CI_AR_CACHE_REPO),
+  falling back cleanly to GHCR or GitHub Actions cache when off-GCP or unavailable.
+  Enforces default-branch-only writes to prevent PR cache poisoning.
+
+inputs:
+  image-name:
+    description: "Cache image path segment (lowercase letters, digits, '.', '_', '-', '/')."
+    required: true
+  cache-tag:
+    description: "BuildKit cache tag (letters, digits, '.', '_', '-')."
+    required: false
+    default: "buildcache"
+  fallback-ref:
+    description: "Fallback cache target when off-GCP or cold: registry ref (e.g. ghcr.io/org/repo:buildcache) or literal 'gha'."
+    required: false
+    default: ""
+  allow-write:
+    description: "Set to 'true' to emit cache-to on trusted default-branch push/workflow_dispatch runs."
+    required: false
+    default: "false"
+  ar-repo:
+    description: "Optional override for LANGLINK_CI_AR_CACHE_REPO."
+    required: false
+    default: ""
+
+outputs:
+  backend:
+    description: "Selected primary BuildKit cache backend: 'gcp-ar', 'ghcr', 'gha', or 'none'."
+    value: ${{ steps.resolve.outputs.backend }}
+  cache-ref:
+    description: "Resolved primary cache reference (or 'gha' / empty)."
+    value: ${{ steps.resolve.outputs.cache-ref }}
+  cache-from:
+    description: "Multiline BuildKit cache-from input for docker/build-push-action."
+    value: ${{ steps.resolve.outputs.cache-from }}
+  cache-to:
+    description: "BuildKit cache-to input for docker/build-push-action (empty when read-only)."
+    value: ${{ steps.resolve.outputs.cache-to }}
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve BuildKit cache backend and authenticate AR
+      id: resolve
+      shell: bash
+      env:
+        INPUT_IMAGE_NAME: ${{ inputs.image-name }}
+        INPUT_CACHE_TAG: ${{ inputs.cache-tag }}
+        INPUT_FALLBACK_REF: ${{ inputs.fallback-ref }}
+        INPUT_ALLOW_WRITE: ${{ inputs.allow-write }}
+        INPUT_AR_REPO: ${{ inputs.ar-repo }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      run: |
+        set -euo pipefail
+
+        if [[ ! "${INPUT_IMAGE_NAME}" =~ ^[a-z0-9][a-z0-9._/-]*$ ]] || [[ "${INPUT_IMAGE_NAME}" == *".."* ]] || [[ "${INPUT_IMAGE_NAME}" == *"//"* ]] || [[ "${INPUT_IMAGE_NAME}" == *"/" ]]; then
+          echo "::error::Invalid image-name '${INPUT_IMAGE_NAME}'." >&2
+          exit 1
+        fi
+        if [[ ! "${INPUT_CACHE_TAG}" =~ ^[A-Za-z0-9._-]+$ ]]; then
+          echo "::error::Invalid cache-tag '${INPUT_CACHE_TAG}'." >&2
+          exit 1
+        fi
+
+        ar_repo="${INPUT_AR_REPO:-${LANGLINK_CI_AR_CACHE_REPO:-}}"
+        backend=""
+        ar_ref=""
+        if [[ -n "${ar_repo}" ]] && command -v langlink-ar-login >/dev/null 2>&1; then
+          ar_host="${ar_repo%%/*}"
+          if langlink-ar-login "${ar_host}"; then
+            backend="gcp-ar"
+            ar_ref="${ar_repo%/}/${INPUT_IMAGE_NAME}:${INPUT_CACHE_TAG}"
+          else
+            echo "::warning::langlink-ar-login failed for ${ar_host}; falling back from GCP AR buildcache."
+          fi
+        fi
+
+        if [[ -z "${backend}" ]]; then
+          if [[ "${INPUT_FALLBACK_REF}" == "gha" ]]; then
+            backend="gha"
+          elif [[ -n "${INPUT_FALLBACK_REF}" ]]; then
+            backend="ghcr"
+          else
+            backend="none"
+          fi
+        fi
+
+        cache_ref=""
+        cache_from=""
+        case "${backend}" in
+          gcp-ar)
+            cache_ref="${ar_ref}"
+            cache_from="type=registry,ref=${ar_ref}"
+            if [[ "${INPUT_FALLBACK_REF}" == "gha" ]]; then
+              cache_from+=$'\n'"type=gha"
+            elif [[ -n "${INPUT_FALLBACK_REF}" ]]; then
+              cache_from+=$'\n'"type=registry,ref=${INPUT_FALLBACK_REF}"
+            fi
+            ;;
+          ghcr)
+            cache_ref="${INPUT_FALLBACK_REF}"
+            cache_from="type=registry,ref=${INPUT_FALLBACK_REF}"
+            ;;
+          gha)
+            cache_ref="gha"
+            cache_from="type=gha"
+            ;;
+          none)
+            cache_ref=""
+            cache_from=""
+            ;;
+        esac
+
+        can_write=0
+        if [[ "${INPUT_ALLOW_WRITE}" == "true" ]] \
+          && [[ -z "${GITHUB_HEAD_REF:-}" ]] \
+          && [[ "${GITHUB_EVENT_NAME:-}" == "push" || "${GITHUB_EVENT_NAME:-}" == "workflow_dispatch" ]] \
+          && [[ -n "${DEFAULT_BRANCH:-}" && "${GITHUB_REF:-}" == "refs/heads/${DEFAULT_BRANCH}" ]]; then
+          can_write=1
+        fi
+
+        cache_to=""
+        if [[ "${can_write}" -eq 1 ]]; then
+          case "${backend}" in
+            gcp-ar) cache_to="type=registry,ref=${ar_ref},mode=max" ;;
+            ghcr) cache_to="type=registry,ref=${INPUT_FALLBACK_REF},mode=max" ;;
+            gha) cache_to="type=gha,mode=max" ;;
+            none) cache_to="" ;;
+          esac
+        fi
+
+        {
+          echo "backend=${backend}"
+          echo "cache-ref=${cache_ref}"
+          echo "cache-from<<__AR_CACHE_EOF__"
+          if [[ -n "${cache_from}" ]]; then
+            printf '%s\n' "${cache_from}"
+          fi
+          echo "__AR_CACHE_EOF__"
+          echo "cache-to=${cache_to}"
+        } >> "${GITHUB_OUTPUT}"
+
+        echo "[ar-buildcache] backend=${backend} write=${can_write} ref=${cache_ref:-none}"
