@@ -109,6 +109,11 @@ on:
         required: false
         type: string
         default: "auto"
+      fetch-full-history:
+        description: "When true, check out full Git history (fetch-depth: 0) in quality-bundle and tests jobs for fail-closed changed-file / TIA test selection."
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -209,6 +214,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: ${{ inputs.fetch-full-history && '0' || '1' }}
 
       - name: Decide whether workflow files changed
         if: ${{ inputs.actionlint-enabled && inputs.actionlint-inline }}
@@ -529,6 +535,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: ${{ inputs.fetch-full-history && '0' || '1' }}
 
       - uses: langlink-tech/.github/.github/actions/setup-node-pnpm@fa0cccc0e45613c0a10876afd361a67398533225 # gcs-cache + setup-node split
         with:
