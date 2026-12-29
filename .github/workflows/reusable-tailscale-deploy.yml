@@ -711,6 +711,7 @@ jobs:
             fi
           fi
           export ENV_FILE="${ENV_FILE}"
+          export COMPOSE_FILES="${COMPOSE_FILES}"
 
           export "${IMAGE_ENV_VAR}=${APP_IMAGE}"
           export APP_IMAGE="${APP_IMAGE}"
