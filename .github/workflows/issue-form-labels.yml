@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   apply-form-labels:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     timeout-minutes: 5
     steps:
       - name: Map issue form fields to taxonomy labels

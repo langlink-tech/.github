@@ -88,7 +88,7 @@ concurrency:
 
 jobs:
   prepare:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
     timeout-minutes: 10
     permissions:
       contents: read
@@ -262,29 +262,41 @@ jobs:
         env:
           DEPLOY_SHA: ${{ steps.validate.outputs.deploy_sha }}
           IMAGE_NAME_SUFFIX: ${{ steps.validate.outputs.image_name_suffix }}
-          GHCR_USERNAME: ${{ github.actor }}
           GHCR_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           echo "::add-mask::${GHCR_TOKEN}"
-          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
 
           REPO_LOWER="$(printf '%s' "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
-          IMAGE_REPO="ghcr.io/${REPO_LOWER}${IMAGE_NAME_SUFFIX}"
+          REPO_PATH="${REPO_LOWER}${IMAGE_NAME_SUFFIX}"
+          IMAGE_REPO="ghcr.io/${REPO_PATH}"
 
-          printf '%s' "${GHCR_TOKEN}" | docker login ghcr.io -u "${GHCR_USERNAME}" --password-stdin
-          unset GHCR_TOKEN
+          GHCR_BASIC_AUTH="$(printf 'x-access-token:%s' "${GHCR_TOKEN}" | base64 | tr -d '\n')"
+          echo "::add-mask::${GHCR_BASIC_AUTH}"
+          BEARER="$(printf 'header = "Authorization: Basic %s"\n' "${GHCR_BASIC_AUTH}" \
+            | curl -fsSL -K - "https://ghcr.io/token?service=ghcr.io&scope=repository:${REPO_PATH}:pull" \
+            | jq -r '.token // empty')"
+          unset GHCR_TOKEN GHCR_BASIC_AUTH
+          if [ -z "${BEARER}" ]; then
+            echo "::error::Failed to obtain GHCR pull token for ${REPO_PATH}"
+            exit 1
+          fi
+          echo "::add-mask::${BEARER}"
 
+          ACCEPT="application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json"
           DIGEST=""
           for tag in "${DEPLOY_SHA}" "sha-${DEPLOY_SHA}"; do
-            if CANDIDATE="$(docker buildx imagetools inspect "${IMAGE_REPO}:${tag}" --format '{{printf "%s" .Manifest.Digest}}' 2>/dev/null)"; then
-              CANDIDATE="$(printf '%s' "${CANDIDATE}" | tr -d '[:space:]')"
-              if [[ "${CANDIDATE}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-                DIGEST="${CANDIDATE}"
-                break
-              fi
+            HDR="$(printf 'header = "Authorization: Bearer %s"\n' "${BEARER}" \
+              | curl -fsSI -K - -H "Accept: ${ACCEPT}" "https://ghcr.io/v2/${REPO_PATH}/manifests/${tag}" 2>/dev/null || true)"
+            CANDIDATE="$(printf '%s\n' "${HDR}" \
+              | awk -F': ' 'tolower($1)=="docker-content-digest"{gsub(/\r/,"",$2); print $2}' \
+              | tail -n 1)"
+            if [[ "${CANDIDATE}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              DIGEST="${CANDIDATE}"
+              break
             fi
           done
+          unset BEARER
 
           if [ -z "${DIGEST}" ]; then
             echo "::error::Unable to resolve immutable sha256 digest for ${IMAGE_REPO}:${DEPLOY_SHA} or ${IMAGE_REPO}:sha-${DEPLOY_SHA}"
