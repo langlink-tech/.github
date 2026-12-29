@@ -56,11 +56,22 @@ test("enforces least-privilege job isolation and zero GitHub Secrets", () => {
   // Guardrail 2: prepare has NO id-token: write; deploy has environment + id-token: write
   const prepare = wf.jobs.prepare;
   const deploy = wf.jobs.deploy;
+  assert.equal(prepare["runs-on"], "ubuntu-slim");
+  assert.ok(prepare["timeout-minutes"] <= 15);
   assert.deepEqual(prepare.permissions, { contents: "read", packages: "read" });
   assert.equal(prepare.permissions["id-token"], undefined);
   assert.deepEqual(deploy.permissions, { "id-token": "write", packages: "read" });
   assert.equal(deploy.environment, "${{ inputs.environment }}");
   assert.equal(deploy.needs, "prepare");
+
+  const resolveStep = prepare.steps.find((s) => s.id === "resolve_image");
+  assert.ok(resolveStep && typeof resolveStep.run === "string");
+  assert.doesNotMatch(resolveStep.run, /\bdocker\s+(login|buildx|pull|inspect|run|push)\b/, "prepare must resolve GHCR digest via OCI v2 without docker CLI");
+  assert.match(resolveStep.run, /curl -fsSL -K -/, "token auth must pass via curl stdin config");
+  assert.match(resolveStep.run, /curl -fsSI -K -/, "manifest HEAD auth must pass via curl stdin config");
+  assert.doesNotMatch(resolveStep.run, /curl[^\n]*(-u\s|-H\s+["']Authorization)/, "never pass tokens on curl argv");
+  assert.match(resolveStep.run, /x-access-token:/, "use x-access-token so [bot] actors work");
+  assert.match(resolveStep.run, /sha256:\[0-9a-f\]\{64\}/);
 
   // Neither job runs actions/checkout
   for (const [jobName, job] of Object.entries(wf.jobs)) {
