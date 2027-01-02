@@ -23,6 +23,16 @@ on:
         required: false
         type: string
         default: "auto"
+      release_manifest_path:
+        description: "Optional repo-relative manifest path (package.json, app.json5, manifest.json, pyproject.toml) to verify against pushed tags."
+        required: false
+        type: string
+        default: ""
+      release_changelog_path:
+        description: "Optional repo-relative changelog or release-notes path to verify a non-empty heading for the pushed tag version (requires release_manifest_path)."
+        required: false
+        type: string
+        default: ""
       check_workflow_bot_safety:
         description: "Verify workflows tolerate [bot] actors and deploy workflows support workflow_dispatch."
         required: false
@@ -128,6 +138,444 @@ jobs:
               print(f"::error::Tag '{tag}' does not match {expected}{suffix}.", file=sys.stderr)
               sys.exit(1)
           print(f"Tag '{tag}' matches engineering standards (scheme={scheme}).")
+          PY
+
+      - name: Checkout repository for release metadata check
+        if: ${{ inputs.release_manifest_path != '' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Validate release metadata against pushed tag
+        if: ${{ inputs.release_manifest_path != '' || inputs.release_changelog_path != '' }}
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+          ALLOW_MONOREPO: ${{ inputs.allow_monorepo_tags }}
+          VERSION_SCHEME: ${{ inputs.version_scheme }}
+          RELEASE_MANIFEST_PATH: ${{ inputs.release_manifest_path }}
+          RELEASE_CHANGELOG_PATH: ${{ inputs.release_changelog_path }}
+        run: |
+          python3 -I - <<'PY'
+          import datetime, json, os, pathlib, re, sys, tomllib
+
+          tag = os.environ["TAG_NAME"]
+          allow_monorepo = os.environ.get("ALLOW_MONOREPO", "true").strip().lower() == "true"
+          scheme = os.environ.get("VERSION_SCHEME", "auto").strip().lower() or "auto"
+          raw_manifest_path = os.environ.get("RELEASE_MANIFEST_PATH", "").strip()
+          raw_changelog_path = os.environ.get("RELEASE_CHANGELOG_PATH", "").strip()
+
+          if not raw_manifest_path:
+              if raw_changelog_path:
+                  print("::error::release_changelog_path requires release_manifest_path to be set.", file=sys.stderr)
+                  sys.exit(1)
+              sys.exit(0)
+          if scheme not in {"auto", "calver", "semver"}:
+              print(f"::error::Invalid version_scheme '{scheme}': expected 'auto', 'calver', or 'semver'.", file=sys.stderr)
+              sys.exit(1)
+
+          calver_ym_core = r"20[0-9]{2}\.(?:[1-9]|1[0-2])\.(?:[1-9][0-9]*)"
+          calver_ym_version_re = re.compile(rf"^{calver_ym_core}$")
+          calver_ym_tag_re = re.compile(rf"^v{calver_ym_core}$")
+          monorepo_calver_tag_re = re.compile(rf"^[a-z0-9]+(?:[._-][a-z0-9]+)*-v{calver_ym_core}$")
+          semver_core = (
+              r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
+              r"(?:-(?:alpha|beta|rc)\.(?:0|[1-9][0-9]*))?"
+          )
+          semver_version_re = re.compile(rf"^{semver_core}$")
+          semver_tag_re = re.compile(rf"^v{semver_core}$")
+          monorepo_component_tag_re = re.compile(rf"^[a-z0-9]+(?:[._-][a-z0-9]+)*-v{semver_core}$")
+          monorepo_npm_tag_re = re.compile(rf"^@[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*@{semver_core}$")
+          calver_ymd_re = re.compile(
+              r"^v(?P<year>[0-9]{4})\.(?P<month>0[1-9]|1[0-2])\.(?P<day>0[1-9]|[12][0-9]|3[01])(?:\.[1-9][0-9]*)?$"
+          )
+          max_version_code = 2_147_483_647
+          max_calver_seq = 999
+          json5_ident_start_re = re.compile(r"[A-Za-z_$]")
+          json5_ident_part_re = re.compile(r"[A-Za-z0-9_$]")
+          json5_number_re = re.compile(r"^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?")
+          md_heading_re = re.compile(r"^(?P<hashes>#{1,6})\s+")
+
+          def fail(msg: str) -> None:
+              print(f"::error::{msg}", file=sys.stderr)
+              sys.exit(1)
+
+          def resolve_repo_path(raw: str, label: str) -> pathlib.Path:
+              p = pathlib.Path(raw)
+              if p.is_absolute():
+                  fail(f"{label} must be a repo-relative path, got {raw!r}.")
+              root = pathlib.Path.cwd().resolve()
+              resolved = (root / p).resolve()
+              if not resolved.is_relative_to(root):
+                  fail(f"{label} escapes repository root: {raw!r}.")
+              if resolved == root:
+                  fail(f"{label} must point to a file, got {raw!r}.")
+              return resolved
+
+          def is_valid_legacy_ymd(candidate: str) -> bool:
+              m = calver_ymd_re.fullmatch(candidate)
+              if not m:
+                  return False
+              try:
+                  datetime.date(int(m.group("year")), int(m.group("month")), int(m.group("day")))
+              except ValueError:
+                  return False
+              return True
+
+          def is_supported_tag(candidate: str) -> bool:
+              if scheme in {"auto", "calver"}:
+                  if calver_ym_tag_re.fullmatch(candidate):
+                      return True
+                  if allow_monorepo and monorepo_calver_tag_re.fullmatch(candidate):
+                      return True
+              if scheme in {"auto", "semver"}:
+                  if semver_tag_re.fullmatch(candidate):
+                      return True
+                  if allow_monorepo and (
+                      monorepo_component_tag_re.fullmatch(candidate)
+                      or monorepo_npm_tag_re.fullmatch(candidate)
+                  ):
+                      return True
+              return False
+
+          def parse_json5_object(text: str) -> dict:
+              n = len(text)
+              pos = 0
+
+              def skip_ws_and_comments() -> None:
+                  nonlocal pos
+                  while pos < n:
+                      ch = text[pos]
+                      if ch.isspace():
+                          pos += 1
+                          continue
+                      if ch == "/" and pos + 1 < n and text[pos + 1] == "/":
+                          pos += 2
+                          while pos < n and text[pos] != "\n":
+                              pos += 1
+                          continue
+                      if ch == "/" and pos + 1 < n and text[pos + 1] == "*":
+                          end = text.find("*/", pos + 2)
+                          if end == -1:
+                              raise ValueError("unterminated block comment")
+                          pos = end + 2
+                          continue
+                      break
+
+              def parse_string() -> str:
+                  nonlocal pos
+                  quote = text[pos]
+                  pos += 1
+                  chars: list[str] = []
+                  escapes = {"\\": "\\", '"': '"', "'": "'", "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
+                  while pos < n:
+                      ch = text[pos]
+                      if ch == "\\":
+                          pos += 1
+                          if pos >= n:
+                              raise ValueError("unterminated escape sequence")
+                          esc = text[pos]
+                          if esc == "\n":
+                              pos += 1
+                              continue
+                          if esc == "\r":
+                              pos += 1
+                              if pos < n and text[pos] == "\n":
+                                  pos += 1
+                              continue
+                          if esc == "u":
+                              hex_digits = text[pos + 1 : pos + 5]
+                              if len(hex_digits) != 4:
+                                  raise ValueError("invalid unicode escape")
+                              chars.append(chr(int(hex_digits, 16)))
+                              pos += 5
+                              continue
+                          chars.append(escapes.get(esc, esc))
+                          pos += 1
+                          continue
+                      if ch == quote:
+                          pos += 1
+                          return "".join(chars)
+                      if ch in "\r\n":
+                          raise ValueError("unterminated string literal")
+                      chars.append(ch)
+                      pos += 1
+                  raise ValueError("unterminated string literal")
+
+              def parse_identifier() -> str:
+                  nonlocal pos
+                  start = pos
+                  if pos >= n or not json5_ident_start_re.match(text[pos]):
+                      raise ValueError(f"expected object key at offset {pos}")
+                  pos += 1
+                  while pos < n and json5_ident_part_re.match(text[pos]):
+                      pos += 1
+                  return text[start:pos]
+
+              def parse_value():
+                  nonlocal pos
+                  skip_ws_and_comments()
+                  if pos >= n:
+                      raise ValueError("unexpected end of input")
+                  ch = text[pos]
+                  if ch == "{":
+                      return parse_object()
+                  if ch == "[":
+                      return parse_array()
+                  if ch in {'"', "'"}:
+                      return parse_string()
+                  if text.startswith("true", pos) and (pos + 4 == n or not json5_ident_part_re.match(text[pos + 4])):
+                      pos += 4
+                      return True
+                  if text.startswith("false", pos) and (pos + 5 == n or not json5_ident_part_re.match(text[pos + 5])):
+                      pos += 5
+                      return False
+                  if text.startswith("null", pos) and (pos + 4 == n or not json5_ident_part_re.match(text[pos + 4])):
+                      pos += 4
+                      return None
+                  m = json5_number_re.match(text[pos:])
+                  if m:
+                      raw = m.group(0)
+                      pos += len(raw)
+                      if pos < n and json5_ident_part_re.match(text[pos]):
+                          raise ValueError(f"invalid number token at offset {pos}")
+                      return float(raw) if ("." in raw or "e" in raw or "E" in raw) else int(raw)
+                  raise ValueError(f"unexpected token {ch!r} at offset {pos}")
+
+              def parse_array() -> list:
+                  nonlocal pos
+                  pos += 1
+                  items = []
+                  skip_ws_and_comments()
+                  if pos < n and text[pos] == "]":
+                      pos += 1
+                      return items
+                  while True:
+                      items.append(parse_value())
+                      skip_ws_and_comments()
+                      if pos >= n:
+                          raise ValueError("unterminated array")
+                      if text[pos] == ",":
+                          pos += 1
+                          skip_ws_and_comments()
+                          if pos < n and text[pos] == "]":
+                              pos += 1
+                              return items
+                          continue
+                      if text[pos] == "]":
+                          pos += 1
+                          return items
+                      raise ValueError(f"expected ',' or ']' in array at offset {pos}")
+
+              def parse_object() -> dict:
+                  nonlocal pos
+                  pos += 1
+                  obj = {}
+                  skip_ws_and_comments()
+                  if pos < n and text[pos] == "}":
+                      pos += 1
+                      return obj
+                  while True:
+                      skip_ws_and_comments()
+                      if pos >= n:
+                          raise ValueError("unterminated object")
+                      key = parse_string() if text[pos] in {'"', "'"} else parse_identifier()
+                      skip_ws_and_comments()
+                      if pos >= n or text[pos] != ":":
+                          raise ValueError(f"expected ':' after key {key!r}")
+                      pos += 1
+                      obj[key] = parse_value()
+                      skip_ws_and_comments()
+                      if pos >= n:
+                          raise ValueError("unterminated object")
+                      if text[pos] == ",":
+                          pos += 1
+                          skip_ws_and_comments()
+                          if pos < n and text[pos] == "}":
+                              pos += 1
+                              return obj
+                          continue
+                      if text[pos] == "}":
+                          pos += 1
+                          return obj
+                      raise ValueError(f"expected ',' or '}}' in object at offset {pos}")
+
+              skip_ws_and_comments()
+              if pos >= n or text[pos] != "{":
+                  raise ValueError("top-level value must be an object")
+              result = parse_object()
+              skip_ws_and_comments()
+              if pos != n:
+                  raise ValueError(f"unexpected trailing content at offset {pos}")
+              return result
+
+          def extract_tag_version_core(candidate: str) -> str:
+              if candidate.startswith("@"):
+                  return candidate.rpartition("@")[2]
+              if "-v" in candidate:
+                  return candidate.rpartition("-v")[2]
+              if candidate.startswith("v"):
+                  return candidate[1:]
+              return candidate
+
+          errors: list[str] = []
+          manifest_path = resolve_repo_path(raw_manifest_path, "release_manifest_path")
+          changelog_path = resolve_repo_path(raw_changelog_path, "release_changelog_path") if raw_changelog_path else None
+
+          if not manifest_path.is_file():
+              errors.append(f"{raw_manifest_path}: file not found")
+              version = None
+              version_code = None
+          else:
+              suffix = manifest_path.suffix.lower()
+              version = None
+              version_code = None
+              if suffix not in {".json", ".json5", ".toml"}:
+                  errors.append(f"{raw_manifest_path}: unsupported manifest extension {manifest_path.suffix!r} (expected .json, .json5, or .toml)")
+              else:
+                  try:
+                      text = manifest_path.read_text(encoding="utf-8")
+                  except (OSError, UnicodeDecodeError) as exc:
+                      errors.append(f"{raw_manifest_path}: unable to read file: {exc}")
+                      text = None
+                  if text is not None:
+                      if suffix == ".json":
+                          try:
+                              data = json.loads(text)
+                          except json.JSONDecodeError as exc:
+                              errors.append(f"{raw_manifest_path}: invalid JSON: {exc}")
+                          else:
+                              if not isinstance(data, dict):
+                                  errors.append(f"{raw_manifest_path}: top-level value must be an object")
+                              else:
+                                  raw_version = data.get("version")
+                                  if not isinstance(raw_version, str) or not raw_version.strip():
+                                      errors.append(f"{raw_manifest_path}: missing or invalid string field 'version'")
+                                  else:
+                                      version = raw_version
+                      elif suffix == ".toml":
+                          try:
+                              data = tomllib.loads(text)
+                          except tomllib.TOMLDecodeError as exc:
+                              errors.append(f"{raw_manifest_path}: invalid TOML: {exc}")
+                          else:
+                              project = data.get("project")
+                              if not isinstance(project, dict):
+                                  errors.append(f"{raw_manifest_path}: missing required table [project]")
+                              else:
+                                  raw_version = project.get("version")
+                                  if not isinstance(raw_version, str) or not raw_version.strip():
+                                      errors.append(f"{raw_manifest_path}: missing or invalid string field [project].version")
+                                  else:
+                                      version = raw_version
+                      else:
+                          try:
+                              data = parse_json5_object(text)
+                          except ValueError as exc:
+                              errors.append(f"{raw_manifest_path}: invalid JSON5: {exc}")
+                          else:
+                              app_obj = data.get("app")
+                              target = app_obj if isinstance(app_obj, dict) and ("versionName" in app_obj or "versionCode" in app_obj) else data
+                              raw_version = target.get("versionName")
+                              if not isinstance(raw_version, str) or not raw_version.strip():
+                                  errors.append(f"{raw_manifest_path}: missing or invalid string field 'versionName'")
+                              else:
+                                  version = raw_version
+                              if "versionCode" in target:
+                                  raw_code = target["versionCode"]
+                                  if not isinstance(raw_code, int) or isinstance(raw_code, bool):
+                                      errors.append(f"{raw_manifest_path}: 'versionCode' must be an integer, got {raw_code!r}")
+                                  else:
+                                      version_code = raw_code
+
+          if version is not None:
+              is_calver = bool(calver_ym_version_re.fullmatch(version))
+              is_semver = bool(semver_version_re.fullmatch(version))
+              if scheme == "calver" and not is_calver:
+                  errors.append(f"{raw_manifest_path}: invalid CalVer version {version!r}: expected YYYY.M.N")
+              elif scheme == "semver" and not is_semver:
+                  errors.append(f"{raw_manifest_path}: invalid SemVer version {version!r}: expected X.Y.Z[-alpha.N|-beta.N|-rc.N]")
+              elif scheme == "auto" and not (is_calver or is_semver):
+                  errors.append(f"{raw_manifest_path}: invalid version {version!r}: expected CalVer YYYY.M.N or SemVer X.Y.Z[-alpha.N|-beta.N|-rc.N]")
+
+          if version_code is not None:
+              if version_code < 1:
+                  errors.append(f"{raw_manifest_path}: versionCode {version_code} must be a positive integer >= 1")
+              elif version_code > max_version_code:
+                  errors.append(f"{raw_manifest_path}: versionCode {version_code} exceeds int32 maximum {max_version_code}")
+              if version is not None and calver_ym_version_re.fullmatch(version):
+                  year, month, seq = (int(part) for part in version.split("."))
+                  if seq > max_calver_seq:
+                      errors.append(f"{raw_manifest_path}: CalVer seq {seq} exceeds maximum {max_calver_seq} for versionCode encoding")
+                  else:
+                      floor = year * 100000 + month * 1000 + seq
+                      if version_code < floor:
+                          errors.append(f"{raw_manifest_path}: versionCode {version_code} is below CalVer floor {floor} for version {version!r}")
+
+          if not is_supported_tag(tag):
+              if scheme == "auto" and is_valid_legacy_ymd(tag):
+                  errors.append(
+                      f"legacy milestone tag {tag!r} (vYYYY.MM.DD(.N)) is not supported with release_manifest_path; "
+                      "use CalVer vYYYY.M.N or SemVer vX.Y.Z"
+                  )
+              else:
+                  errors.append(f"invalid git tag {tag!r} for scheme={scheme}")
+          elif version is not None:
+              tag_version = extract_tag_version_core(tag)
+              if tag_version != version:
+                  errors.append(f"tag version mismatch: tag {tag!r} has version {tag_version!r}, manifest {raw_manifest_path} has version {version!r}")
+
+          if changelog_path is not None:
+              if not changelog_path.is_file():
+                  errors.append(f"{raw_changelog_path}: file not found")
+              elif version is not None:
+                  try:
+                      cl_text = changelog_path.read_text(encoding="utf-8")
+                  except (OSError, UnicodeDecodeError) as exc:
+                      errors.append(f"{raw_changelog_path}: unable to read file: {exc}")
+                  else:
+                      heading_re = re.compile(
+                          rf"^(?P<hashes>#{{1,3}})\s+(?:\[v?{re.escape(version)}\](?=\(|\s|:|$)|v?{re.escape(version)}(?=\s|:|$))"
+                      )
+                      in_fence = False
+                      fence_char = ""
+                      section_level = None
+                      body_lines: list[str] = []
+                      for line in cl_text.splitlines():
+                          stripped = line.strip()
+                          if stripped.startswith(("```", "~~~")):
+                              marker = stripped[:3]
+                              if not in_fence:
+                                  in_fence = True
+                                  fence_char = marker
+                              elif marker[0] == fence_char[0]:
+                                  in_fence = False
+                                  fence_char = ""
+                              if section_level is not None:
+                                  body_lines.append(line)
+                              continue
+                          if in_fence:
+                              if section_level is not None:
+                                  body_lines.append(line)
+                              continue
+                          if section_level is None:
+                              m = heading_re.match(line)
+                              if m:
+                                  section_level = len(m.group("hashes"))
+                              continue
+                          next_heading = md_heading_re.match(line)
+                          if next_heading and len(next_heading.group("hashes")) <= section_level:
+                              break
+                          body_lines.append(line)
+                      if section_level is None:
+                          errors.append(f"{raw_changelog_path}: missing changelog heading for version {version!r}")
+                      elif not any(line.strip() for line in body_lines):
+                          errors.append(f"{raw_changelog_path}: empty changelog section for version {version!r}")
+
+          if errors:
+              for err in errors:
+                  print(f"::error::{err}", file=sys.stderr)
+              sys.exit(1)
+          print(f"Release metadata matches pushed tag '{tag}' (manifest={raw_manifest_path}).")
           PY
 
   pr-title:
