@@ -20,8 +20,12 @@ function script(body, step) {
 }
 
 test("only merged same-repo PR range jobs request the retained pull ref", () => {
-  for (const [body, prefix] of [[contract, ""], [scan, "inputs.scan-mode == 'pr-diff' && "]]) {
-    const checkout = body.split("uses: actions/checkout@")[1].split("\n      - ")[0];
+  for (const [body, prefix, section] of [
+    [contract, "", "\n  contract-change-reminder:\n"],
+    [scan, "inputs.scan-mode == 'pr-diff' && ", ""],
+  ]) {
+    const scope = section ? body.split(section)[1] : body;
+    const checkout = scope.split("uses: actions/checkout@")[1].split("\n      - ")[0];
     assert.ok(checkout.replace(/\s+/g, " ").includes("ref: >- $" + "{{ " + prefix +
       "github.event_name == 'pull_request' && github.event.pull_request.merged && " +
       "github.event.pull_request.head.repo.full_name == github.repository && " +
