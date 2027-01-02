@@ -23,9 +23,9 @@ function extractReleaseMetadataScript(workflowText, wfName) {
   const marker = "- name: Validate release metadata against pushed tag";
   const start = workflowText.indexOf(marker);
   assert.notEqual(start, -1, `${wfName}: release metadata step must exist`);
-  const pyStart = workflowText.indexOf("python3 - <<'PY'\n", start);
-  assert.notEqual(pyStart, -1, `${wfName}: python heredoc start must exist`);
-  const codeStart = pyStart + "python3 - <<'PY'\n".length;
+  const pyStart = workflowText.indexOf("python3 -I - <<'PY'\n", start);
+  assert.notEqual(pyStart, -1, `${wfName}: python3 -I heredoc start must exist`);
+  const codeStart = pyStart + "python3 -I - <<'PY'\n".length;
   const pyEnd = workflowText.indexOf("\n          PY", codeStart);
   assert.notEqual(pyEnd, -1, `${wfName}: python heredoc end must exist`);
   return workflowText
@@ -46,7 +46,7 @@ function runCheck(
     scheme = "auto",
   },
 ) {
-  return spawnSync("python3", ["-c", script], {
+  return spawnSync("python3", ["-I", "-c", script], {
     cwd,
     env: {
       PATH: process.env.PATH,
@@ -79,7 +79,7 @@ test("both workflows declare optional release metadata inputs and pass them via 
     );
     assert.match(
       text,
-      /- name: Validate release metadata against pushed tag\n\s+if: \$\{\{ inputs\.release_manifest_path != '' \|\| inputs\.release_changelog_path != '' \}\}/,
+      /- name: Validate release metadata against pushed tag\n\s+if: \$\{\{ inputs\.release_manifest_path != '' \|\| inputs\.release_changelog_path != '' \}\}[\s\S]*?run: \|\n\s+python3 -I - <<'PY'/,
     );
     assert.match(
       text,
@@ -354,6 +354,37 @@ test("release metadata validation enforces changelog-requires-manifest, positive
         legacy.stderr,
         /legacy milestone tag 'v2026\.01\.05' \(vYYYY\.MM\.DD\(\.N\)\) is not supported with release_manifest_path/,
       );
+    }
+  });
+});
+
+test("release metadata validation ignores shadowed stdlib modules in repo root via python3 -I", () => {
+  withTempRepo((dir) => {
+    writeFileSync(path.join(dir, "package.json"), JSON.stringify({ version: "2027.1.5" }));
+    writeFileSync(
+      path.join(dir, "json.py"),
+      `raise RuntimeError("shadowed json imported")\n`,
+    );
+    for (const { name, text } of workflows) {
+      const script = extractReleaseMetadataScript(text, name);
+      const res = runCheck(script, dir, { tag: "v2027.1.5", manifestPath: "package.json", scheme: "calver" });
+      assert.equal(res.status, 0, `${name}: isolated mode must ignore repo json.py: ${res.stderr}`);
+
+      // Sanity proof that non-isolated python3 would execute the shadowed module.
+      const unisolated = spawnSync("python3", ["-c", script], {
+        cwd: dir,
+        env: {
+          PATH: process.env.PATH,
+          TAG_NAME: "v2027.1.5",
+          ALLOW_MONOREPO: "true",
+          VERSION_SCHEME: "calver",
+          RELEASE_MANIFEST_PATH: "package.json",
+          RELEASE_CHANGELOG_PATH: "",
+        },
+        encoding: "utf8",
+      });
+      assert.notEqual(unisolated.status, 0, `${name}: expected unisolated python3 to hit shadowed json.py`);
+      assert.match(unisolated.stderr, /shadowed json imported/);
     }
   });
 });

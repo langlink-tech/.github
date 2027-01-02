@@ -170,7 +170,7 @@ jobs:
           RELEASE_MANIFEST_PATH: ${{ inputs.release_manifest_path }}
           RELEASE_CHANGELOG_PATH: ${{ inputs.release_changelog_path }}
         run: |
-          python3 - <<'PY'
+          python3 -I - <<'PY'
           import datetime, json, os, pathlib, re, sys, tomllib
 
           tag = os.environ["TAG_NAME"]
