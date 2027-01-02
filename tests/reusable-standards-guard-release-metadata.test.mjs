@@ -79,6 +79,10 @@ test("both workflows declare optional release metadata inputs and pass them via 
     );
     assert.match(
       text,
+      /- name: Validate release metadata against pushed tag\n\s+if: \$\{\{ inputs\.release_manifest_path != '' \|\| inputs\.release_changelog_path != '' \}\}/,
+    );
+    assert.match(
+      text,
       /RELEASE_MANIFEST_PATH: \$\{\{ inputs\.release_manifest_path \}\}/,
     );
     assert.match(
@@ -250,6 +254,106 @@ test("release metadata validation checks versionCode int32 and seq <= 999 bounds
       const overSeq = runCheck(script, dir, { tag: "v2027.1.1000", manifestPath: "sub/over-seq.json5", scheme: "calver" });
       assert.notEqual(overSeq.status, 0);
       assert.match(overSeq.stderr, /exceeds maximum 999/);
+    }
+  });
+});
+
+test("release metadata validation enforces changelog-requires-manifest, positive int32 versionCode for SemVer, linked Keep-a-Changelog headings, and rejects legacy YMD tags", () => {
+  withTempRepo((dir) => {
+    writeFileSync(path.join(dir, "package.json"), JSON.stringify({ version: "2026.1.5" }));
+    writeFileSync(path.join(dir, "semver-ok.json5"), `{ app: { versionName: "1.2.3", versionCode: 100 } }`);
+    writeFileSync(path.join(dir, "semver-zero.json5"), `{ app: { versionName: "1.2.3", versionCode: 0 } }`);
+    writeFileSync(path.join(dir, "semver-neg.json5"), `{ app: { versionName: "1.2.3", versionCode: -1 } }`);
+    writeFileSync(path.join(dir, "semver-over.json5"), `{ app: { versionName: "1.2.3", versionCode: 2147483648 } }`);
+    writeFileSync(path.join(dir, "calver-ok.json"), JSON.stringify({ version: "2027.1.5" }));
+    writeFileSync(path.join(dir, "bad-suffix.json"), JSON.stringify({ version: "1.2.3" }));
+    writeFileSync(
+      path.join(dir, "CHANGELOG.md"),
+      [
+        "# Changelog",
+        "",
+        "## [1.2.3](https://example.com/compare/v1.2.2...v1.2.3) - 2027-01-05",
+        "- Added release metadata guard.",
+        "",
+        "## [v2027.1.5](https://example.com/compare/v2027.1.4...v2027.1.5)",
+        "- CalVer release entry.",
+        "",
+      ].join("\n"),
+    );
+    writeFileSync(
+      path.join(dir, "CHANGELOG_EXTRA.md"),
+      [
+        "# Changelog",
+        "",
+        "## [1.2.3]extra",
+        "- Should not match.",
+        "",
+      ].join("\n"),
+    );
+
+    for (const { name, text } of workflows) {
+      const script = extractReleaseMetadataScript(text, name);
+
+      // Fix 1: release_changelog_path requires release_manifest_path
+      const noManifest = runCheck(script, dir, {
+        tag: "v2027.1.5",
+        manifestPath: "",
+        changelogPath: "CHANGELOG.md",
+      });
+      assert.notEqual(noManifest.status, 0, `${name}: expected error when changelog set without manifest`);
+      assert.match(noManifest.stderr, /release_changelog_path requires release_manifest_path/);
+
+      // Fix 2: positive int32 versionCode enforced for SemVer too
+      const semverOk = runCheck(script, dir, { tag: "v1.2.3", manifestPath: "semver-ok.json5", scheme: "semver" });
+      assert.equal(semverOk.status, 0, `${name}: expected SemVer versionCode 100 to pass: ${semverOk.stderr}`);
+
+      for (const [file, pattern] of [
+        ["semver-zero.json5", /must be a positive integer >= 1/],
+        ["semver-neg.json5", /must be a positive integer >= 1/],
+        ["semver-over.json5", /exceeds int32 maximum/],
+      ]) {
+        const res = runCheck(script, dir, { tag: "v1.2.3", manifestPath: file, scheme: "semver" });
+        assert.notEqual(res.status, 0, `${name}: expected failure for ${file}`);
+        assert.match(res.stderr, pattern);
+      }
+
+      // Fix 3: Keep-a-Changelog linked headings pass, trailing suffix fails
+      const linkedSemver = runCheck(script, dir, {
+        tag: "v1.2.3",
+        manifestPath: "semver-ok.json5",
+        changelogPath: "CHANGELOG.md",
+        scheme: "semver",
+      });
+      assert.equal(linkedSemver.status, 0, `${name}: expected linked SemVer heading to pass: ${linkedSemver.stderr}`);
+
+      const linkedCalver = runCheck(script, dir, {
+        tag: "v2027.1.5",
+        manifestPath: "calver-ok.json",
+        changelogPath: "CHANGELOG.md",
+        scheme: "calver",
+      });
+      assert.equal(linkedCalver.status, 0, `${name}: expected linked CalVer heading to pass: ${linkedCalver.stderr}`);
+
+      const extraSuffix = runCheck(script, dir, {
+        tag: "v1.2.3",
+        manifestPath: "bad-suffix.json",
+        changelogPath: "CHANGELOG_EXTRA.md",
+        scheme: "semver",
+      });
+      assert.notEqual(extraSuffix.status, 0, `${name}: expected [1.2.3]extra to fail`);
+      assert.match(extraSuffix.stderr, /missing changelog heading/);
+
+      // Fix 4: legacy YMD milestone tag rejected explicitly in auto mode
+      const legacy = runCheck(script, dir, {
+        tag: "v2026.01.05",
+        manifestPath: "package.json",
+        scheme: "auto",
+      });
+      assert.notEqual(legacy.status, 0, `${name}: expected legacy YMD tag failure`);
+      assert.match(
+        legacy.stderr,
+        /legacy milestone tag 'v2026\.01\.05' \(vYYYY\.MM\.DD\(\.N\)\) is not supported with release_manifest_path/,
+      );
     }
   });
 });

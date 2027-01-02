@@ -162,7 +162,7 @@ jobs:
           persist-credentials: false
 
       - name: Validate release metadata against pushed tag
-        if: ${{ inputs.release_manifest_path != '' }}
+        if: ${{ inputs.release_manifest_path != '' || inputs.release_changelog_path != '' }}
         env:
           TAG_NAME: ${{ github.ref_name }}
           ALLOW_MONOREPO: ${{ inputs.allow_monorepo_tags }}
@@ -180,6 +180,9 @@ jobs:
           raw_changelog_path = os.environ.get("RELEASE_CHANGELOG_PATH", "").strip()
 
           if not raw_manifest_path:
+              if raw_changelog_path:
+                  print("::error::release_changelog_path requires release_manifest_path to be set.", file=sys.stderr)
+                  sys.exit(1)
               sys.exit(0)
           if scheme not in {"auto", "calver", "semver"}:
               print(f"::error::Invalid version_scheme '{scheme}': expected 'auto', 'calver', or 'semver'.", file=sys.stderr)
@@ -233,7 +236,7 @@ jobs:
                   return False
               return True
 
-          def is_valid_tag(candidate: str) -> bool:
+          def is_supported_tag(candidate: str) -> bool:
               if scheme in {"auto", "calver"}:
                   if calver_ym_tag_re.fullmatch(candidate):
                       return True
@@ -247,7 +250,7 @@ jobs:
                       or monorepo_npm_tag_re.fullmatch(candidate)
                   ):
                       return True
-              return scheme == "auto" and is_valid_legacy_ymd(candidate)
+              return False
 
           def parse_json5_object(text: str) -> dict:
               n = len(text)
@@ -509,8 +512,10 @@ jobs:
               elif scheme == "auto" and not (is_calver or is_semver):
                   errors.append(f"{raw_manifest_path}: invalid version {version!r}: expected CalVer YYYY.M.N or SemVer X.Y.Z[-alpha.N|-beta.N|-rc.N]")
 
-          if version_code is not None and (scheme == "calver" or (version is not None and calver_ym_version_re.fullmatch(version))):
-              if version_code > max_version_code:
+          if version_code is not None:
+              if version_code < 1:
+                  errors.append(f"{raw_manifest_path}: versionCode {version_code} must be a positive integer >= 1")
+              elif version_code > max_version_code:
                   errors.append(f"{raw_manifest_path}: versionCode {version_code} exceeds int32 maximum {max_version_code}")
               if version is not None and calver_ym_version_re.fullmatch(version):
                   year, month, seq = (int(part) for part in version.split("."))
@@ -521,8 +526,14 @@ jobs:
                       if version_code < floor:
                           errors.append(f"{raw_manifest_path}: versionCode {version_code} is below CalVer floor {floor} for version {version!r}")
 
-          if not is_valid_tag(tag):
-              errors.append(f"invalid git tag {tag!r} for scheme={scheme}")
+          if not is_supported_tag(tag):
+              if scheme == "auto" and is_valid_legacy_ymd(tag):
+                  errors.append(
+                      f"legacy milestone tag {tag!r} (vYYYY.MM.DD(.N)) is not supported with release_manifest_path; "
+                      "use CalVer vYYYY.M.N or SemVer vX.Y.Z"
+                  )
+              else:
+                  errors.append(f"invalid git tag {tag!r} for scheme={scheme}")
           elif version is not None:
               tag_version = extract_tag_version_core(tag)
               if tag_version != version:
@@ -538,8 +549,7 @@ jobs:
                       errors.append(f"{raw_changelog_path}: unable to read file: {exc}")
                   else:
                       heading_re = re.compile(
-                          rf"^(?P<hashes>#{{1,3}})\s+(?:\[v?{re.escape(version)}\]|v?{re.escape(version)})"
-                          r"(?=\s|:|$)"
+                          rf"^(?P<hashes>#{{1,3}})\s+(?:\[v?{re.escape(version)}\](?=\(|\s|:|$)|v?{re.escape(version)}(?=\s|:|$))"
                       )
                       in_fence = False
                       fence_char = ""
